@@ -14,7 +14,7 @@ import struct
 from typing import Any, Mapping
 from urllib.parse import urlparse
 
-from .config import WRAPPER_VERSION
+from ._version import __version__ as WRAPPER_VERSION
 from .proxy import is_socks_proxy, normalize_proxy
 
 COUNTRY_LOCALE: dict[str, str] = {

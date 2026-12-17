@@ -130,20 +130,6 @@ export function normalizeRequestedVersion(version?: string): string | undefined 
   return value || undefined;
 }
 
-export function parseVersion(v: string): number[] {
-  return v.split(".").map((x) => Number(x) || 0);
-}
-
-export function versionNewer(a: string, b: string): boolean {
-  const va = parseVersion(a);
-  const vb = parseVersion(b);
-  for (let i = 0; i < Math.max(va.length, vb.length); i++) {
-    if ((va[i] ?? 0) > (vb[i] ?? 0)) return true;
-    if ((va[i] ?? 0) < (vb[i] ?? 0)) return false;
-  }
-  return false;
-}
-
 export function readJsonFile<T>(file: string): T {
   return JSON.parse(fs.readFileSync(file, "utf-8")) as T;
 }

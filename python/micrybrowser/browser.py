@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import atexit
-import logging
 import sys
 from typing import Any
 
@@ -15,15 +14,13 @@ from .geoip import resolve_geoip_async, resolve_geoip_sync
 from .proxy import is_socks_proxy, normalize_proxy
 from .sunbrowser import create_sunbrowser_plan
 from .stealth import PAGE_INIT_SCRIPT
-from .human.config import HumanConfig, HumanPreset, resolve_config
+from .human.config import HumanPreset, resolve_config
 from .human.patch import (
     patch_browser,
     patch_browser_async,
     patch_context,
     patch_context_async,
 )
-
-logger = logging.getLogger("micrybrowser")
 
 _pending_cleanups: set[Any] = set()
 _cleanup_exit_registered = False

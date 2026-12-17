@@ -2,35 +2,7 @@
  * micrybrowser-human — Human-like mouse movement and clicking.
  */
 
-import { HumanConfig, rand, randLognormal, randRange, sleep } from './config.js';
-
-// ---------------------------------------------------------------------------
-// Raw interface — original Playwright methods, bypassing the wrapper
-// ---------------------------------------------------------------------------
-
-export interface RawMouse {
-  move: (x: number, y: number) => Promise<void>;
-  down: (options?: any) => Promise<void>;
-  up: (options?: any) => Promise<void>;
-  wheel: (deltaX: number, deltaY: number) => Promise<void>;
-}
-
-export interface RawKeyboard {
-  down: (key: string) => Promise<void>;
-  up: (key: string) => Promise<void>;
-  type: (text: string) => Promise<void>;
-  insertText: (text: string) => Promise<void>;
-}
-
-// ---------------------------------------------------------------------------
-// Easing
-// ---------------------------------------------------------------------------
-
-export function easeInOut(t: number): number {
-  return t < 0.5
-    ? 4 * t * t * t
-    : 1 - Math.pow(-2 * t + 2, 3) / 2;
-}
+import { HumanConfig, rand, randLognormal, randRange } from './config.js';
 
 // ---------------------------------------------------------------------------
 // Bezier
@@ -70,7 +42,7 @@ export function randomControlPoints(start: Point, end: Point, curvature = 0.3): 
 }
 
 // ---------------------------------------------------------------------------
-// Stroke planning (shared by the humanize engine and humanMove)
+// Stroke planning (used by the humanize engine)
 // ---------------------------------------------------------------------------
 //
 // A pointing movement is a fast main stroke whose speed peaks early, then a
@@ -167,31 +139,6 @@ export function planMove(sx: number, sy: number, ex: number, ey: number, cfg: Hu
   return planStroke(sx, sy, ex, ey, cfg);
 }
 
-// ---------------------------------------------------------------------------
-// Human mouse movement
-// ---------------------------------------------------------------------------
-
-export async function humanMove(
-  raw: RawMouse,
-  startX: number,
-  startY: number,
-  endX: number,
-  endY: number,
-  cfg: HumanConfig,
-): Promise<void> {
-  let clock = Date.now();
-  for (const [x, y, dt] of planMove(startX, startY, endX, endY, cfg)) {
-    clock += dt;
-    const wait = clock - Date.now();
-    if (wait > 0) await sleep(wait);
-    await raw.move(x, y);
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Human click
-// ---------------------------------------------------------------------------
-
 export function clickTarget(
   box: { x: number; y: number; width: number; height: number },
   isInput: boolean,
@@ -211,66 +158,4 @@ export function clickTarget(
     x: Math.round(box.x + box.width * xFrac),
     y: Math.round(box.y + box.height * yFrac),
   };
-}
-
-export async function humanClick(
-  raw: RawMouse,
-  isInput: boolean,
-  cfg: HumanConfig,
-): Promise<void> {
-  const aimDelay = isInput
-    ? randRange(cfg.click_aim_delay_input)
-    : randRange(cfg.click_aim_delay_button);
-  await sleep(aimDelay);
-
-  const holdTime = isInput
-    ? randRange(cfg.click_hold_input)
-    : randRange(cfg.click_hold_button);
-  await raw.down();
-  await sleep(holdTime);
-  await raw.up();
-}
-
-// ---------------------------------------------------------------------------
-// Human idle / drift
-// ---------------------------------------------------------------------------
-
-export function humanIdle(
-  raw: RawMouse,
-  cx: number,
-  cy: number,
-  cfg: HumanConfig,
-): Promise<void>;
-export function humanIdle(
-  raw: RawMouse,
-  seconds: number,
-  cx: number,
-  cy: number,
-  cfg: HumanConfig,
-): Promise<void>;
-export async function humanIdle(
-  raw: RawMouse,
-  secondsOrCx: number,
-  cxOrCy: number,
-  cyOrCfg: number | HumanConfig,
-  maybeCfg?: HumanConfig,
-): Promise<void> {
-  const hasExplicitSeconds = maybeCfg !== undefined;
-  const seconds = hasExplicitSeconds
-    ? secondsOrCx
-    : rand((cyOrCfg as HumanConfig).idle_between_duration[0], (cyOrCfg as HumanConfig).idle_between_duration[1]);
-  const cx = hasExplicitSeconds ? cxOrCy : secondsOrCx;
-  const cy = hasExplicitSeconds ? (cyOrCfg as number) : cxOrCy;
-  const cfg = hasExplicitSeconds ? maybeCfg! : (cyOrCfg as HumanConfig);
-  const endTime = Date.now() + seconds * 1000;
-  let x = cx;
-  let y = cy;
-  while (Date.now() < endTime) {
-    const dx = (Math.random() - 0.5) * 2 * cfg.idle_drift_px;
-    const dy = (Math.random() - 0.5) * 2 * cfg.idle_drift_px;
-    x += dx;
-    y += dy;
-    await raw.move(Math.round(x), Math.round(y));
-    await sleep(randRange(cfg.idle_pause_range));
-  }
 }

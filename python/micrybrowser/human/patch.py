@@ -397,21 +397,6 @@ class _Originals:
             setattr(self, f"keyboard_{name}", functools.partial(original(type(kb), name), kb))
 
 
-class _StealthWorld:
-    """``page._stealth_world``: evaluate an expression in the main frame's
-    isolated world (the same world the humanize engine uses)."""
-
-    def __init__(self, page: Any, human: Human, is_async: bool) -> None:
-        self._page, self._human, self._async = page, human, is_async
-
-    def evaluate(self, expression: str) -> Any:
-        coro = self._human.worlds.evaluate(self._human.page.main_frame, expression)
-        return coro if self._async else self._page._sync(coro)
-
-    def invalidate(self) -> None:
-        self._human.worlds.invalidate()
-
-
 def _attach(page: Any, cfg: HumanConfig, cursor: CursorState, api: str) -> Human:
     _install(api)
     impl = page._impl_obj
@@ -420,9 +405,6 @@ def _attach(page: Any, cfg: HumanConfig, cursor: CursorState, api: str) -> Human
         human = Human(impl, cfg, cursor)
         impl._cloak_human = human
     page._original = _Originals(page)
-    page._human_cfg = cfg
-    page._human_cursor = cursor
-    page._stealth_world = _StealthWorld(page, human, api == "async")
     return human
 
 

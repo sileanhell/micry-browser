@@ -7,12 +7,8 @@ Two built-in presets: 'default' (normal human speed) and 'careful' (slower, more
 from __future__ import annotations
 
 import math
-import os
 import random
-import sys
-import time
-import warnings
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Literal, Tuple, TypedDict
 
 # ---------------------------------------------------------------------------
@@ -192,35 +188,6 @@ def _careful_config() -> HumanConfig:
     )
 
 
-# Settings removed when moves switched to Fitts-law timing and scrolling to
-# whole wheel notches. Old configs that still pass them keep loading: the key
-# is dropped with a warning instead of failing in HumanConfig(**...).
-_REMOVED_KEYS = frozenset({
-    "mouse_steps_divisor", "mouse_burst_size", "mouse_burst_pause",
-    "scroll_delta_base", "scroll_delta_variance",
-})
-
-
-def _drop_removed(overrides: dict) -> dict:
-    removed = sorted(k for k in overrides if k in _REMOVED_KEYS)
-    if not removed:
-        return overrides
-    # Point the warning at the caller's own code (launch(), resolve_config()
-    # and the wrappers sit at different depths inside this package).
-    pkg = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    # stacklevel 1 is this function; climb until the first frame outside it.
-    level, frame = 1, sys._getframe(0)
-    while frame is not None and os.path.abspath(frame.f_code.co_filename).startswith(pkg + os.sep):
-        level, frame = level + 1, frame.f_back
-    # FutureWarning, not DeprecationWarning: Python hides the latter outside __main__.
-    warnings.warn(
-        f"human_config: {', '.join(removed)} no longer exist and are ignored "
-        "(mouse moves use mouse_time_*, scrolling uses scroll_notch_px)",
-        FutureWarning, stacklevel=level,
-    )
-    return {k: v for k, v in overrides.items() if k not in _REMOVED_KEYS}
-
-
 _PRESETS: dict[str, HumanConfig] = {
     "default": HumanConfig(),
     "careful": _careful_config(),
@@ -252,7 +219,7 @@ def resolve_config(
     if not overrides:
         return HumanConfig(**{k: getattr(base, k) for k in base.__dataclass_fields__})
     merged = {k: getattr(base, k) for k in base.__dataclass_fields__}
-    merged.update(_drop_removed(dict(overrides)))
+    merged.update(overrides)
     return HumanConfig(**merged)
 
 
@@ -282,11 +249,6 @@ def merge_config(base: HumanConfig, overrides: dict | None) -> HumanConfig:
 def rand(lo: float, hi: float) -> float:
     """Random float in [lo, hi]."""
     return random.uniform(lo, hi)
-
-
-def rand_int(lo: int, hi: int) -> int:
-    """Random integer in [lo, hi] inclusive."""
-    return random.randint(lo, hi)
 
 
 def rand_range(r: Range) -> float:
@@ -325,9 +287,3 @@ def rand_lognormal(median: float, sigma: float) -> float:
     if sigma <= 0:
         return float(median)
     return median * math.exp(random.gauss(0.0, sigma))
-
-
-def sleep_ms(ms: float) -> None:
-    """Sleep for `ms` milliseconds."""
-    if ms > 0:
-        time.sleep(ms / 1000.0)

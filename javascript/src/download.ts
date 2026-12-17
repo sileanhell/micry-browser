@@ -379,11 +379,3 @@ export async function clearCache(options: { cacheDir?: string } = {}): Promise<v
   await fsp.rm(path.join(dir, "downloads"), { recursive: true, force: true });
   await fsp.rm(path.join(dir, "tmp"), { recursive: true, force: true });
 }
-
-export async function verifyArchiveMd5(file: string, expected: string): Promise<boolean> {
-  return (await md5File(file)).toLowerCase() === expected.toLowerCase();
-}
-
-export function _tempDir(prefix = "micrybrowser-"): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-}

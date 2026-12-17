@@ -20,33 +20,13 @@ from __future__ import annotations
 
 from .config import HumanConfig, HumanPreset, merge_config, resolve_config
 from .engine import CursorState, Human
-from .errors import (
-    ActionabilityError, ElementNotAttachedError, ElementNotEditableError,
-    ElementNotEnabledError, ElementNotReceivingEventsError, ElementNotStableError,
-    ElementNotVisibleError, ElementTargetChangedError,
-    StealthDomError, StealthEvaluationError, StealthWorldUnavailableError,
-    UnsupportedHumanizeSelectorError,
-)
-from .keyboard import human_type
-from .mouse import click_target, human_click, human_idle, human_move
 from .patch import (
     patch_browser, patch_browser_async, patch_context, patch_context_async,
     patch_page, patch_page_async,
 )
 
-# Backwards-compatible name used by callers that build pages manually.
-_CursorState = CursorState
-
 __all__ = [
     "patch_browser", "patch_context", "patch_page",
     "patch_browser_async", "patch_context_async", "patch_page_async",
     "HumanConfig", "HumanPreset", "resolve_config", "merge_config", "CursorState", "Human",
-    "human_move", "human_click", "click_target", "human_idle",
-    "human_type",
-    # Error classes kept for API compatibility (actions raise Playwright errors).
-    "ActionabilityError", "ElementNotAttachedError", "ElementNotVisibleError",
-    "ElementNotStableError", "ElementNotEnabledError", "ElementNotEditableError",
-    "ElementNotReceivingEventsError", "ElementTargetChangedError",
-    "StealthDomError", "UnsupportedHumanizeSelectorError",
-    "StealthWorldUnavailableError", "StealthEvaluationError",
 ]

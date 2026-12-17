@@ -19,10 +19,10 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ._manifest import MANIFEST as BUNDLED_MANIFEST
+from ._version import __version__ as WRAPPER_VERSION
 from .config import (
     DOWNLOAD_IDLE_TIMEOUT,
     MANIFEST_TIMEOUT,
-    WRAPPER_VERSION,
     get_binary_dir,
     get_cache_dir,
     get_download_cache_dir,

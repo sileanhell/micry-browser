@@ -60,21 +60,12 @@ export interface HumanConfig {
   // Initial cursor position
   initial_cursor_x: [number, number];
   initial_cursor_y: [number, number];
-
-
   // Idle micro-movements between actions (opt-in, adds latency)
   idle_between_actions: boolean;
   idle_between_duration: [number, number];
 }
 
 export type HumanPreset = 'default' | 'careful';
-
-export type HumanActionOptions = Partial<HumanConfig> & {
-  timeout?: number;
-  force?: boolean;
-  delay?: number;
-  human_config?: Partial<HumanConfig>;
-};
 
 // ---------------------------------------------------------------------------
 // Default preset

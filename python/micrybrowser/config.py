@@ -9,11 +9,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from ._version import __version__ as WRAPPER_VERSION
-
 MANIFEST_TIMEOUT = 15
 # Abort a download that receives no data for this long (the total time is unbounded).
 DOWNLOAD_IDLE_TIMEOUT = 60
+
+
 # Without a usable GPU (servers, VMs) Playwright's --enable-unsafe-swiftshader is the
 # only way to get WebGL on Linux. Windows renders on WARP (Direct3D 11) instead,
 # which matches the D3D11 GPUs the WebGL preset reports, so the switch (SwiftShader

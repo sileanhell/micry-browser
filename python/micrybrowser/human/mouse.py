@@ -4,16 +4,9 @@ from __future__ import annotations
 
 import math
 import random
-from typing import Any, Callable, List, Optional, Protocol, Tuple
+from typing import Callable, List, Optional, Tuple
 
-from .config import HumanConfig, rand, rand_lognormal, rand_range, rand_int_range, sleep_ms
-
-
-class RawMouse(Protocol):
-    def move(self, x: float, y: float) -> None: ...
-    def down(self) -> None: ...
-    def up(self) -> None: ...
-    def wheel(self, delta_x: float, delta_y: float) -> None: ...
+from .config import HumanConfig, rand, rand_lognormal, rand_range
 
 
 class Point:
@@ -21,12 +14,6 @@ class Point:
     def __init__(self, x: float, y: float):
         self.x = x
         self.y = y
-
-
-def _ease_in_out(t: float) -> float:
-    if t < 0.5:
-        return 4 * t * t * t
-    return 1 - pow(-2 * t + 2, 3) / 2
 
 
 def _bezier(p0: Point, p1: Point, p2: Point, p3: Point, t: float) -> Point:
@@ -58,7 +45,7 @@ def _random_control_points(start: Point, end: Point, curvature: float = 0.3) -> 
 
 
 # ---------------------------------------------------------------------------
-# Stroke planning (shared by the humanize engine and human_move)
+# Stroke planning (used by the humanize engine)
 # ---------------------------------------------------------------------------
 #
 # A pointing movement is a fast main stroke whose speed peaks early, then a
@@ -163,17 +150,6 @@ def plan_move(sx: float, sy: float, ex: float, ey: float,
     return plan_stroke(sx, sy, ex, ey, cfg)
 
 
-def human_move(
-    raw: RawMouse,
-    start_x: float, start_y: float,
-    end_x: float, end_y: float,
-    cfg: HumanConfig,
-) -> None:
-    for x, y, dt in plan_move(start_x, start_y, end_x, end_y, cfg):
-        sleep_ms(dt)
-        raw.move(x, y)
-
-
 def click_target(box: dict, is_input: bool, cfg: HumanConfig) -> Point:
     if is_input:
         x_frac = rand_range(cfg.click_input_x_range)
@@ -183,25 +159,3 @@ def click_target(box: dict, is_input: bool, cfg: HumanConfig) -> Point:
         y_frac = rand(0.35, 0.65)
     return Point(round(box["x"] + box["width"] * x_frac),
                  round(box["y"] + box["height"] * y_frac))
-
-
-def human_click(raw: RawMouse, is_input: bool, cfg: HumanConfig) -> None:
-    aim_delay = rand_range(cfg.click_aim_delay_input) if is_input else rand_range(cfg.click_aim_delay_button)
-    sleep_ms(aim_delay)
-    hold_time = rand_range(cfg.click_hold_input) if is_input else rand_range(cfg.click_hold_button)
-    raw.down()
-    sleep_ms(hold_time)
-    raw.up()
-
-
-def human_idle(raw: RawMouse, seconds: float, cx: float, cy: float, cfg: HumanConfig) -> None:
-    import time as _time
-    end_time = _time.monotonic() + seconds
-    x, y = cx, cy
-    while _time.monotonic() < end_time:
-        dx = (random.random() - 0.5) * 2 * cfg.idle_drift_px
-        dy = (random.random() - 0.5) * 2 * cfg.idle_drift_px
-        x += dx
-        y += dy
-        raw.move(round(x), round(y))
-        sleep_ms(rand_range(cfg.idle_pause_range))

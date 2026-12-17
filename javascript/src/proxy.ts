@@ -48,10 +48,3 @@ export function proxyToPlaywright(proxy?: NormalizedProxy): ProxyObject | undefi
     ...(proxy.password ? { password: proxy.password } : {}),
   };
 }
-
-export function proxyToArgs(proxy?: NormalizedProxy): string[] {
-  if (!proxy) return [];
-  const args = [`--proxy-server=${proxy.server}`];
-  if (proxy.bypass) args.push(`--proxy-bypass-list=${proxy.bypass}`);
-  return args;
-}

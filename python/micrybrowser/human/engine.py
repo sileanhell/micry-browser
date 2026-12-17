@@ -363,10 +363,10 @@ class Human:
 
     # -- resolution ---------------------------------------------------------
 
-    async def resolve(self, target: Target, deadline: _Deadline) -> Resolved:
+    async def resolve(self, target: Target) -> Resolved:
         """Resolve once. Raises ``_Retry`` (not yet there) or ``Error`` (final)."""
         if target.handle is not None:
-            return await self._resolve_handle(target.handle, deadline)
+            return await self._resolve_handle(target.handle)
         frame = target.frame
         parts = _ENTER_FRAME_SPLIT.split(target.selector)
         for i, part in enumerate(parts):
@@ -386,7 +386,7 @@ class Human:
             frame = child
         raise Error("unreachable")  # pragma: no cover
 
-    async def _resolve_handle(self, handle: Any, deadline: _Deadline, exact: bool = False) -> Resolved:
+    async def _resolve_handle(self, handle: Any, exact: bool = False) -> Resolved:
         """``exact`` (reads): skip the cache (it may hold a click's pick from a
         same-box chain) and accept only the one element with this box; anything
         else raises RawFallback."""
@@ -423,11 +423,10 @@ class Human:
     async def wait_for(self, target: Target, states: Sequence[str], deadline: _Deadline,
                        api: str, force: bool = False) -> Resolved:
         """Resolve and wait for ``states``; Playwright-style retry + timeout."""
-        return await self.retry(api, target, deadline, lambda: self._attempt_states(target, states, deadline, force))
+        return await self.retry(api, target, deadline, lambda: self._attempt_states(target, states, force))
 
-    async def _attempt_states(self, target: Target, states: Sequence[str], deadline: _Deadline,
-                              force: bool) -> Resolved:
-        r = await self.resolve(target, deadline)
+    async def _attempt_states(self, target: Target, states: Sequence[str], force: bool) -> Resolved:
+        r = await self.resolve(target)
         if force:
             return r
         res = await self.worlds.call(r.frame, "states", r.id, list(states))
@@ -448,7 +447,7 @@ class Human:
         hidden elements; a read must not land on a same-box wrapper)."""
         if target.handle is not None:
             await self.retry(api, target, deadline,
-                             lambda: self._resolve_handle(target.handle, deadline, exact=True))
+                             lambda: self._resolve_handle(target.handle, exact=True))
 
     async def read(self, target: Target, op: str, opts: dict, api: str, *extra: Any) -> Any:
         """Read a property through the isolated world.
@@ -753,7 +752,7 @@ class Human:
         done: Dict[str, Any] = {}
 
         async def attempt() -> Resolved:
-            r = await self._attempt_states(target, states, deadline, force)
+            r = await self._attempt_states(target, states, force)
             box = await self.element_box(r) if no_scroll else await self.scroll_into_view(r, cfg, deadline)
             if is_input_hint is None:
                 info = await self.worlds.call(r.frame, "info", r.id)
@@ -835,7 +834,7 @@ class Human:
         await self.pointer_action(api, target, opts, HOVER_STATES, is_input_hint=False,
                                   hold=opts.get("modifiers"))
 
-    async def focus_element(self, target: Target, opts: dict, api: str, cfg: HumanConfig,
+    async def focus_element(self, target: Target, opts: dict, api: str,
                             deadline: _Deadline, require_focus: bool = True) -> Tuple[Resolved, bool]:
         """Focus by a human click unless already focused.
 
@@ -855,14 +854,14 @@ class Human:
         await self.click(target, {"_deadline": deadline, "force": opts.get("force"),
                                   "human_config": opts.get("human_config")}, api=api)
         info = await self.worlds.call(r.frame, "info", r.id)
-        if info["focused"] or await self._focus_by_tab(r, info):
+        if info["focused"] or await self._focus_by_tab(r):
             return r, True
         if require_focus:
             raise Error(f"{api}: Error: element did not receive focus when clicked "
                         f"(it may not be focusable): {info['preview']}")
         return r, False
 
-    async def _focus_by_tab(self, r: Resolved, info: dict) -> bool:
+    async def _focus_by_tab(self, r: Resolved) -> bool:
         """The click landed but focus went elsewhere (a focusable child or a
         label-less wrapper). Accept focus that moved into the target."""
         act = await self.worlds.call(r.frame, "activeValue")
@@ -880,9 +879,8 @@ class Human:
         await sleep_ms(rand(20, 60))
 
     async def press(self, target: Target, key: str, opts: dict, api: str = "press") -> None:
-        cfg = self.call_cfg(opts.get("human_config"))
         deadline = self.deadline(target, opts)
-        await self.focus_element(target, opts, api, cfg, deadline, require_focus=False)
+        await self.focus_element(target, opts, api, deadline, require_focus=False)
         await sleep_ms(rand(50, 150))
         await self.press_key(await self._keys(key), delay=opts.get("delay"))
 
@@ -895,7 +893,7 @@ class Human:
         cfg = self.call_cfg(opts.get("human_config"))
         deadline = self.deadline(target, opts)
         await sleep_ms(rand_range(cfg.field_switch_delay))
-        r, clicked_in = await self.focus_element(target, opts, api, cfg, deadline, require_focus=False)
+        r, clicked_in = await self.focus_element(target, opts, api, deadline, require_focus=False)
         if clicked_in:
             await self.caret_to_end(r)
         await sleep_ms(rand(100, 250))
@@ -927,7 +925,7 @@ class Human:
                 await self.set_datetime(target, r, info["type"], value, opts, api, cfg, deadline)
             return
         await sleep_ms(rand_range(cfg.field_switch_delay))
-        r, _ = await self.focus_element(target, opts, api, cfg, deadline)
+        r, _ = await self.focus_element(target, opts, api, deadline)
         await sleep_ms(rand(100, 250))
         info = await self.worlds.call(r.frame, "info", r.id)
         if info["value"]:
@@ -1073,8 +1071,8 @@ class Human:
         force = bool(opts.get("force"))
 
         async def plan() -> Tuple[Resolved, dict]:
-            r = await self._attempt_states(target, ["visible", "enabled"], deadline, force)
-            ids = [(await self._resolve_handle(h, deadline)).id for h in element_handles]
+            r = await self._attempt_states(target, ["visible", "enabled"], force)
+            ids = [(await self._resolve_handle(h)).id for h in element_handles]
             res = await self.worlds.call(r.frame, "selectPlan", r.id, options, ids)
             if "error" in res:
                 raise Error(res["error"])
@@ -1099,7 +1097,7 @@ class Human:
         self.page.on("request", on_request)
         try:
             if not p["listbox"]:
-                await self._select_dropdown(target, r, p["targets"][0] if p["targets"] else None, p, opts, api,
+                await self._select_dropdown(target, r, p["targets"][0] if p["targets"] else None, opts, api,
                                             cfg, deadline)
             else:
                 await self._select_listbox(target, r, p, opts, api, cfg, deadline)
@@ -1123,7 +1121,7 @@ class Human:
             raise Error(f"{api}: Error: selection ended as {state['values']} instead of {p['values']}")
         return state["values"]
 
-    async def _select_dropdown(self, target: Target, r: Resolved, index: Optional[int], p: dict, opts: dict,
+    async def _select_dropdown(self, target: Target, r: Resolved, index: Optional[int], opts: dict,
                                api: str, cfg: HumanConfig, deadline: _Deadline) -> None:
         if index is None:
             raise Error(f"{api}: Error: a dropdown always keeps one option selected")
@@ -1237,7 +1235,7 @@ class Human:
         deadline = self.deadline(target, opts)
         if move:
             await self.hover(target, {"timeout": opts.get("timeout"), "human_config": opts.get("human_config")}, api=api)
-        r = await self.retry(api, target, deadline, lambda: self.resolve(target, deadline))
+        r = await self.retry(api, target, deadline, lambda: self.resolve(target))
         await self.worlds.call(r.frame, "focus", r.id)
 
     async def scroll_into_view_if_needed(self, target: Target, opts: dict) -> None:
@@ -1246,7 +1244,7 @@ class Human:
         await self.ensure_cursor(cfg)
 
         async def attempt() -> None:
-            r = await self._attempt_states(target, ["visible", "stable"], deadline, False)
+            r = await self._attempt_states(target, ["visible", "stable"], False)
             await self.scroll_into_view(r, cfg, deadline)
 
         await self.retry("scroll_into_view_if_needed", target, deadline, attempt)

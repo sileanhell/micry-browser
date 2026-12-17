@@ -16,7 +16,7 @@
 
 import type { Frame, Page, ElementHandle, CDPSession } from 'playwright-core';
 import { errors } from 'playwright-core';
-import { type HumanConfig, mergeConfig, rand, randLog, randRange, randIntRange, sleep } from './config.js';
+import { type HumanConfig, mergeConfig, rand, randRange, randIntRange, sleep } from './config.js';
 import { NEARBY_KEYS, keyGap, keyHold, Typist, type TypistKeys } from './keyboard.js';
 import { clickTarget, planMove } from './mouse.js';
 import * as fields from './fields.js';
@@ -124,7 +124,6 @@ type Action = (r: Resolved, x: number, y: number, cfg: HumanConfig) => Promise<v
 type Box = Rect & { bl: number; bt: number; clip: Rect; visible: Rect; scroller?: Rect };
 
 const isAsciiAlnum = (ch: string) => /^[a-zA-Z0-9]$/.test(ch);
-const isAscii = (ch: string) => (ch.codePointAt(0) ?? 128) < 128;
 const isUpper = (ch: string) => /^[A-Z]$/.test(ch);
 
 // ---------------------------------------------------------------------------
@@ -224,8 +223,8 @@ export class Human {
   // -- resolution ---------------------------------------------------------
 
   /** Resolve once. Throws `Retry` (not yet there) or `Error` (final). */
-  async resolve(target: Target, deadline: Deadline): Promise<Resolved> {
-    if (target.handle) return this.resolveHandle(target.handle, deadline);
+  async resolve(target: Target): Promise<Resolved> {
+    if (target.handle) return this.resolveHandle(target.handle);
     let frame = target.frame;
     const parts = target.selector!.split(ENTER_FRAME_SPLIT);
     for (let i = 0; i < parts.length; i++) {
@@ -243,7 +242,7 @@ export class Human {
   /** `exact` (reads): skip the cache (it may hold a click's pick from a
    * same-box chain) and accept only the one element with this box; anything
    * else throws RawFallback. */
-  async resolveHandle(handle: ElementHandle, _deadline?: Deadline, exact = false): Promise<Resolved> {
+  async resolveHandle(handle: ElementHandle, exact = false): Promise<Resolved> {
     const frame: Frame = (handle as any)._frame;
     const rec = await this.worlds.ready(frame);
     const guid: string = (handle as any)._guid;
@@ -272,11 +271,11 @@ export class Human {
 
   /** Resolve and wait for `states`; Playwright-style retry + timeout. */
   waitFor(target: Target, states: string[], deadline: Deadline, api: string, force = false): Promise<Resolved> {
-    return this.retry(api, target, deadline, () => this.attemptStates(target, states, deadline, force));
+    return this.retry(api, target, deadline, () => this.attemptStates(target, states, force));
   }
 
-  async attemptStates(target: Target, states: string[], deadline: Deadline, force: boolean): Promise<Resolved> {
-    const r = await this.resolve(target, deadline);
+  async attemptStates(target: Target, states: string[], force: boolean): Promise<Resolved> {
+    const r = await this.resolve(target);
     if (force) return r;
     const res = await this.worlds.call(r.frame, 'states', r.id, states);
     if (res === null || res === undefined) return r;
@@ -297,7 +296,7 @@ export class Human {
    * RawFallback at once when it has no box or shares it (Playwright reads
    * hidden elements; a read must not land on a same-box wrapper). */
   async handleOrRaw(target: Target, deadline: Deadline, api: string): Promise<void> {
-    if (target.handle) await this.retry(api, target, deadline, () => this.resolveHandle(target.handle!, deadline, true));
+    if (target.handle) await this.retry(api, target, deadline, () => this.resolveHandle(target.handle!, true));
   }
 
   async read(target: Target, op: string, opts: Opts, api: string, ...extra: any[]): Promise<any> {
@@ -588,7 +587,7 @@ export class Human {
     if (!(opts._nested || opts._deadline)) await this.idle(cfg);
 
     const attempt = async (): Promise<Resolved> => {
-      const r = await this.attemptStates(target, states, deadline, force);
+      const r = await this.attemptStates(target, states, force);
       const box = noScroll ? await this.elementBox(r) : await this.scrollIntoView(r, cfg, deadline);
       let isInput: boolean;
       if (isInputHint === null) {
@@ -673,7 +672,7 @@ export class Human {
    * fine, as in Playwright: the keys go to whatever handles them (a <canvas>,
    * document-level key handlers).
    */
-  async focusElement(target: Target, opts: Opts, api: string, _cfg: HumanConfig, deadline: Deadline,
+  async focusElement(target: Target, opts: Opts, api: string, deadline: Deadline,
     requireFocus = true): Promise<[Resolved, boolean]> {
     const r = await this.waitFor(target, FOCUS_STATES, deadline, api, !!opts.force);
     let info = await this.worlds.call(r.frame, 'info', r.id);
@@ -714,9 +713,8 @@ export class Human {
   }
 
   async press(target: Target, key: string, opts: Opts, api = 'press'): Promise<void> {
-    const cfg = this.callCfg(opts.human_config);
     const deadline = this.deadline(target, opts);
-    await this.focusElement(target, opts, api, cfg, deadline, false);
+    await this.focusElement(target, opts, api, deadline, false);
     await sleepMs(rand(50, 150));
     const k = await this.keys(key);
     await this.pressKey(k, undefined, opts.delay);
@@ -726,7 +724,7 @@ export class Human {
     const cfg = this.callCfg(opts.human_config);
     const deadline = this.deadline(target, opts);
     await sleepMs(randRange(cfg.field_switch_delay));
-    const [r, clickedIn] = await this.focusElement(target, opts, api, cfg, deadline, false);
+    const [r, clickedIn] = await this.focusElement(target, opts, api, deadline, false);
     if (clickedIn) await this.caretToEnd(r);
     await sleepMs(rand(100, 250));
     const info = await this.worlds.call(r.frame, 'info', r.id);
@@ -755,7 +753,7 @@ export class Human {
       return;
     }
     await sleepMs(randRange(cfg.field_switch_delay));
-    [r] = await this.focusElement(target, opts, api, cfg, deadline);
+    [r] = await this.focusElement(target, opts, api, deadline);
     await sleepMs(rand(100, 250));
     info = await this.worlds.call(r.frame, 'info', r.id);
     if (info.value) {
@@ -889,9 +887,9 @@ export class Human {
     const deadline = this.deadline(target, opts);
     const force = !!opts.force;
     const [r, p] = await this.retry(api, target, deadline, async (): Promise<[Resolved, any]> => {
-      const rr = await this.attemptStates(target, ['visible', 'enabled'], deadline, force);
+      const rr = await this.attemptStates(target, ['visible', 'enabled'], force);
       const ids: number[] = [];
-      for (const h of handles) ids.push((await this.resolveHandle(h, deadline)).id);
+      for (const h of handles) ids.push((await this.resolveHandle(h)).id);
       const res = await this.worlds.call(rr.frame, 'selectPlan', rr.id, options, ids);
       if (res.error) throw err(res.error);
       if (res.retry) throw new Retry(res.retry);
@@ -913,7 +911,7 @@ export class Human {
     this.page.on('request', onRequest);
     let state;
     try {
-      if (!p.listbox) await this.selectDropdown(target, r, p.targets.length ? p.targets[0] : null, p, opts, api, deadline);
+      if (!p.listbox) await this.selectDropdown(target, r, p.targets.length ? p.targets[0] : null, opts, api, deadline);
       else await this.selectListbox(target, r, p, opts, api, cfg, deadline);
       const read = this.worlds.call(r.frame, 'selectState', r.id);
       // Settled below, or abandoned once the frame navigated.
@@ -937,7 +935,7 @@ export class Human {
     return state.values;
   }
 
-  private async selectDropdown(target: Target, r: Resolved, index: number | null, p: any, opts: Opts, api: string,
+  private async selectDropdown(target: Target, r: Resolved, index: number | null, opts: Opts, api: string,
                                deadline: Deadline): Promise<void> {
     if (index === null) throw err(`${api}: Error: a dropdown always keeps one option selected`);
     const state = await this.worlds.call(r.frame, 'selectState', r.id);
@@ -1057,7 +1055,7 @@ export class Human {
   async focus(target: Target, opts: Opts, api = 'focus', move = false): Promise<void> {
     const deadline = this.deadline(target, opts);
     if (move) await this.hover(target, { timeout: opts.timeout, human_config: opts.human_config }, api);
-    const r = await this.retry(api, target, deadline, () => this.resolve(target, deadline));
+    const r = await this.retry(api, target, deadline, () => this.resolve(target));
     await this.worlds.call(r.frame, 'focus', r.id);
   }
 
@@ -1066,7 +1064,7 @@ export class Human {
     const deadline = this.deadline(target, opts);
     await this.ensureCursor(cfg);
     await this.retry(api, target, deadline, async () => {
-      const r = await this.attemptStates(target, ['visible', 'stable'], deadline, false);
+      const r = await this.attemptStates(target, ['visible', 'stable'], false);
       await this.scrollIntoView(r, cfg, deadline);
     });
   }
