@@ -1,6 +1,6 @@
 {
   "name": "micrybrowser",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Stealth browser wrapper around AdsPower SunBrowser for Playwright; each release pins a tested SunBrowser build.",
   "type": "module",
   "main": "./dist/index.js",
@@ -37,6 +37,11 @@
     "node": ">=18.20"
   },
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sileanhell/micry-browser.git",
+    "directory": "javascript"
+  },
   "keywords": [
     "stealth",
     "browser",

@@ -102,7 +102,13 @@ def set_version(version: str) -> None:
 def check() -> str:
     """Return the shared package version; exit when the packages disagree."""
     errors: list[str] = []
-    version = load_json(JS_PACKAGE)["version"]
+    package = load_json(JS_PACKAGE)
+    version = package["version"]
+    # npm provenance (trusted publishing) rejects a package whose repository differs from the workflow's.
+    repo_url = str((package.get("repository") or {}).get("url", ""))
+    expected_repo = os.environ.get("GITHUB_REPOSITORY")
+    if not repo_url or (expected_repo and f"github.com/{expected_repo}.git" not in repo_url):
+        errors.append(f"package.json repository.url {repo_url!r} must point to {expected_repo or 'the GitHub repository'}")
     for path, pattern in ((JS_VERSION, JS_VERSION_RE), (PY_VERSION, PY_VERSION_RE)):
         other = read_version(path, pattern)
         if other != version:
