@@ -1,0 +1,54 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "micrybrowser"
+dynamic = ["version"]
+description = "Stealth browser wrapper around AdsPower SunBrowser for Playwright; each release pins a tested SunBrowser build."
+readme = "README.md"
+license = "MIT"
+# THIRD_PARTY_NOTICES.md carries the MIT notice of the CloakBrowser code in micrybrowser/human/.
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
+requires-python = ">=3.9"
+keywords = [
+  "stealth",
+  "browser",
+  "sunbrowser",
+  "adspower",
+  "playwright",
+  "antidetect",
+  "fingerprint",
+  "captcha",
+  "recaptcha",
+  "turnstile",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.9",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Internet :: WWW/HTTP :: Browsers",
+]
+dependencies = [
+  "playwright>=1.53",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7.0"]
+
+[tool.hatch.version]
+path = "micrybrowser/_version.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["micrybrowser"]
+
+[tool.hatch.build.targets.sdist]
+include = ["micrybrowser", "pyproject.toml", "tests", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

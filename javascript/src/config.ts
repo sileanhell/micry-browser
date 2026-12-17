@@ -1,0 +1,152 @@
+/**
+ * Configuration, platform detection and paths for micrybrowser.
+ */
+
+import fs from "node:fs";
+import path from "node:path";
+
+import bundledManifest from "./manifest.json" with { type: "json" };
+import type { Manifest } from "./types.js";
+
+/**
+ * SunBrowser builds this package release was tested with. Imported (not read from
+ * disk) so bundlers and single-file executables (bun build --compile) carry it.
+ */
+export const BUNDLED_MANIFEST: Manifest = bundledManifest;
+export const MANIFEST_TIMEOUT_MS = 15000;
+/** Abort a download that receives no data for this long (the total time is unbounded). */
+export const DOWNLOAD_IDLE_TIMEOUT_MS = 60_000;
+
+export const IGNORE_DEFAULT_ARGS = ["--enable-automation", "--enable-unsafe-swiftshader"];
+
+// Playwright disables MediaRouter via --disable-features, and Fingerprint's bot
+// detection treats a disabled MediaRouter as a bot signal. Override Playwright's
+// feature list with the same set minus MediaRouter so the browser looks normal.
+export const SUNBROWSER_DISABLED_FEATURES = [
+  "AvoidUnnecessaryBeforeUnloadCheckSync",
+  "DestroyProfileOnBrowserClose",
+  "HttpsUpgrades",
+  "HttpsFirstBalancedModeAutoEnable",
+  "LensOverlay",
+  "PaintHolding",
+  "SuppressFullscreenFromUnfocusedView",
+  "ThirdPartyStoragePartitioning",
+  "AvoidCorsURLLoaderRestartOnRedirect",
+  "TcpPortRandomizationWin",
+  "OptimizationHints",
+  "NetworkTimeServiceQuerying",
+  "AimEnabled",
+  "PreconnectToSearch",
+  "msForceBrowserSignIn",
+  "msEdgeUpdateLaunchServicesPreferredVersion",
+].join(",");
+
+export type PlatformKey =
+  | "windows-x64"
+  | "windows-x86"
+  | "macos-x64"
+  | "macos-arm64"
+  | "linux-x64";
+
+const PLATFORM_MAP: Record<string, PlatformKey> = {
+  "win32-x64": "windows-x64",
+  "win32-ia32": "windows-x86",
+  "darwin-x64": "macos-x64",
+  "darwin-arm64": "macos-arm64",
+  "linux-x64": "linux-x64",
+};
+
+export function getPlatformKey(platform = process.platform, arch = process.arch): PlatformKey {
+  const override = process.env.MICRYBROWSER_PLATFORM as PlatformKey | undefined;
+  if (override && Object.values(PLATFORM_MAP).includes(override)) return override;
+  const key = PLATFORM_MAP[`${platform}-${arch}`];
+  if (!key) {
+    throw new Error(
+      `Unsupported platform: ${platform} ${arch}. Supported SunBrowser platforms: ` +
+        Object.values(PLATFORM_MAP).join(", ")
+    );
+  }
+  return key;
+}
+
+export function getManifestUrl(options?: { manifestUrl?: string }): string | undefined {
+  return options?.manifestUrl || process.env.MICRYBROWSER_MANIFEST_URL || undefined;
+}
+
+export function getManifestPath(options?: { manifestPath?: string }): string | undefined {
+  const value = options?.manifestPath || process.env.MICRYBROWSER_MANIFEST_PATH;
+  return value || undefined;
+}
+
+// Runtimes whose own binary is process.execPath when a script runs (node app.js, bun app.ts).
+const RUNTIME_BINARY = /^(node|nodejs|bun|deno)(\.exe)?$/i;
+// Virtual paths of scripts embedded in single-file executables; their file system
+// shims report them as existing. Bun: /$bunfs/… or B:\~BUN\…; pkg: /snapshot/… or C:\snapshot\….
+const EMBEDDED_SCRIPT = /^(\/\$bunfs\/|[a-z]:[\\/]~BUN[\\/]|\/snapshot\/|[a-z]:[\\/]snapshot[\\/])/i;
+
+/**
+ * Directory of the program being run: the entry script, or the executable itself
+ * for compiled single-file apps (bun build --compile, Node SEA, pkg). Tools started
+ * from node_modules (npx, test runners) and REPL / -e sessions use the working
+ * directory instead.
+ */
+export function getEntryDir(): string {
+  const script = process.argv[1] ? path.resolve(process.argv[1]) : undefined;
+  if (script && !EMBEDDED_SCRIPT.test(script) && fs.existsSync(script)) {
+    return script.includes(`${path.sep}node_modules${path.sep}`) ? process.cwd() : path.dirname(script);
+  }
+  // The script is embedded in the binary or absent (REPL, -e).
+  return RUNTIME_BINARY.test(path.basename(process.execPath)) ? process.cwd() : path.dirname(process.execPath);
+}
+
+/** SunBrowser downloads go to `.sunbrowser/` next to the program unless overridden. */
+export function getCacheDir(options?: { cacheDir?: string }): string {
+  return options?.cacheDir || process.env.MICRYBROWSER_CACHE_DIR || path.join(getEntryDir(), ".sunbrowser");
+}
+
+export function getBinaryDir(platform: PlatformKey, kernel: string, release: string, cacheDir?: string): string {
+  return path.join(getCacheDir({ cacheDir }), "browsers", platform, `${kernel}-${release}`);
+}
+
+export function getDownloadCacheDir(cacheDir?: string): string {
+  return path.join(getCacheDir({ cacheDir }), "downloads");
+}
+
+export function getExecutableRelativePath(platform: PlatformKey): string {
+  if (platform.startsWith("windows")) return "SunBrowser.exe";
+  if (platform.startsWith("macos")) return path.join("SunBrowser.app", "Contents", "MacOS", "SunBrowser");
+  return "SunBrowser";
+}
+
+export function getExecutablePath(dir: string, platform: PlatformKey): string {
+  return path.join(dir, getExecutableRelativePath(platform));
+}
+
+export function getLocalBinaryOverride(): string | undefined {
+  return process.env.MICRYBROWSER_BINARY_PATH || undefined;
+}
+
+export function normalizeRequestedVersion(version?: string): string | undefined {
+  const raw = version ?? process.env.MICRYBROWSER_VERSION;
+  if (raw == null) return undefined;
+  const value = raw.trim();
+  return value || undefined;
+}
+
+export function parseVersion(v: string): number[] {
+  return v.split(".").map((x) => Number(x) || 0);
+}
+
+export function versionNewer(a: string, b: string): boolean {
+  const va = parseVersion(a);
+  const vb = parseVersion(b);
+  for (let i = 0; i < Math.max(va.length, vb.length); i++) {
+    if ((va[i] ?? 0) > (vb[i] ?? 0)) return true;
+    if ((va[i] ?? 0) < (vb[i] ?? 0)) return false;
+  }
+  return false;
+}
+
+export function readJsonFile<T>(file: string): T {
+  return JSON.parse(fs.readFileSync(file, "utf-8")) as T;
+}

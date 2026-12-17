@@ -1,0 +1,278 @@
+name: Release
+
+# Every package release pins the SunBrowser builds it was tested with
+# (javascript/src/manifest.json, python/micrybrowser/_manifest.py).
+#
+# A newer SunBrowser build, or a package version that is not on npm/PyPI yet,
+# is tested on every platform with both wrappers. On success the tested manifest
+# and the bumped version are committed to main, tagged and published.
+# On failure a "release-blocked" issue is opened and scheduled runs pause until
+# a new commit to main (or a manual run) gets through; that run closes the issue.
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  BLOCKED_LABEL: release-blocked
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      release: ${{ steps.plan.outputs.release }}
+      changed: ${{ steps.plan.outputs.changed }}
+      version: ${{ steps.plan.outputs.version }}
+      publish_npm: ${{ steps.plan.outputs.publish_npm }}
+      publish_pypi: ${{ steps.plan.outputs.publish_pypi }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pause scheduled runs while a release is blocked
+        id: blocked
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          open=$(gh issue list --repo "$GITHUB_REPOSITORY" --label "$BLOCKED_LABEL" --state open --json number --jq length)
+          if [ "$open" != "0" ]; then
+            echo "::notice::Release is blocked by an open '$BLOCKED_LABEL' issue; push a fix to main or run the workflow manually."
+            echo "blocked=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-python@v5
+        if: steps.blocked.outputs.blocked != 'true'
+        with:
+          python-version: "3.12"
+      - name: Discover latest SunBrowser builds
+        if: steps.blocked.outputs.blocked != 'true'
+        run: python scripts/discover_sunbrowser.py --output candidate.json
+      - name: Plan release
+        id: plan
+        if: steps.blocked.outputs.blocked != 'true'
+        run: python scripts/release.py plan --candidate candidate.json --output test-manifest.json
+      - uses: actions/upload-artifact@v4
+        if: steps.plan.outputs.release == 'true'
+        with:
+          name: test-manifest
+          path: test-manifest.json
+          if-no-files-found: error
+
+  test:
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x64
+            runner: windows-latest
+          - platform: windows-x86
+            runner: windows-latest
+          - platform: macos-x64
+            runner: macos-15-intel
+          - platform: macos-arm64
+            runner: macos-15
+          - platform: linux-x64
+            runner: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
+    env:
+      # One SunBrowser download for both suites (the default is .sunbrowser next to each test script).
+      MICRYBROWSER_CACHE_DIR: ${{ github.workspace }}/.sunbrowser
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-manifest
+          path: .
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: .sunbrowser
+          key: micrybrowser-${{ runner.os }}-${{ matrix.platform }}-${{ hashFiles('test-manifest.json') }}
+          restore-keys: |
+            micrybrowser-${{ runner.os }}-${{ matrix.platform }}-
+      - name: Install wrappers
+        shell: bash
+        run: |
+          (cd javascript && npm install --no-audit --no-fund && npm run build)
+          python -m pip install -e ./python pytest
+      - name: Install Linux browser dependencies
+        if: runner.os == 'Linux'
+        run: python -m playwright install-deps chromium
+      - name: Unit tests
+        shell: bash
+        env:
+          MICRYBROWSER_PLATFORM: ${{ matrix.platform }}
+        run: |
+          (cd javascript && node --test tests/unit.test.mjs)
+          (cd python && python -m pytest -q)
+      - name: Detection suites (JS + Python)
+        shell: bash
+        env:
+          MICRYBROWSER_PLATFORM: ${{ matrix.platform }}
+          MICRYBROWSER_MANIFEST_PATH: ${{ github.workspace }}/test-manifest.json
+        run: |
+          mkdir -p results
+          js=0; py=0; combined=0
+          (cd javascript && node tests/detection.test.mjs --output "$GITHUB_WORKSPACE/results/js.json") || js=$?
+          (cd python && python tests/detection_test.py --output "$GITHUB_WORKSPACE/results/py.json") || py=$?
+          python scripts/combine_results.py --platform "$MICRYBROWSER_PLATFORM" \
+            --js results/js.json --py results/py.json \
+            --output "results/$MICRYBROWSER_PLATFORM.json" || combined=$?
+          echo "exit codes: js=$js python=$py combined=$combined"
+          [ "$js$py$combined" = "000" ]
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-${{ matrix.platform }}
+          path: results/${{ matrix.platform }}.json
+          if-no-files-found: warn
+
+  commit:
+    needs: [plan, test]
+    if: needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      CHANGED: ${{ needs.plan.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-manifest
+          path: ${{ runner.temp }}/release
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: result-*
+          path: ${{ runner.temp }}/release/results
+          merge-multiple: true
+      - name: Write tested manifest and new version
+        if: env.CHANGED != ''
+        run: |
+          python scripts/release.py apply \
+            --manifest "$RUNNER_TEMP/release/test-manifest.json" \
+            --results-dir "$RUNNER_TEMP/release/results" \
+            --version "$VERSION"
+      - name: Verify packages
+        run: test "$(python scripts/release.py check)" = "$VERSION"
+      - name: Commit, tag and push
+        id: tag
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+            git commit -am "release: v$VERSION (SunBrowser update: $CHANGED)"
+            git push origin HEAD:main
+          fi
+          tag="v$VERSION"
+          if ! git ls-remote --exit-code --tags origin "refs/tags/$tag" > /dev/null; then
+            git tag "$tag"
+            git push origin "$tag"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  npm:
+    needs: [plan, commit]
+    if: needs.plan.outputs.publish_npm == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # npm Trusted Publishing (OIDC): no NPM_TOKEN secret
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.commit.outputs.tag }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+      - name: Build and publish npm package
+        working-directory: javascript
+        run: |
+          npm install -g npm@latest # trusted publishing needs npm >= 11.5.1
+          npm install --no-audit --no-fund
+          npm publish --access public
+
+  pypi:
+    needs: [plan, commit]
+    if: needs.plan.outputs.publish_pypi == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.commit.outputs.tag }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build Python distributions
+        run: |
+          python -m pip install build
+          python -m build python
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: python/dist/
+
+  report:
+    needs: [plan, test, commit, npm, pypi]
+    if: always() && (needs.plan.result == 'failure' || needs.plan.outputs.release == 'true')
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open or close the release-blocked issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          FAILED: ${{ contains(needs.*.result, 'failure') }}
+          JOBS: plan=${{ needs.plan.result }}, test=${{ needs.test.result }}, commit=${{ needs.commit.result }}, npm=${{ needs.npm.result }}, pypi=${{ needs.pypi.result }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          CHANGED: ${{ needs.plan.outputs.changed }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          issue=$(gh issue list --label "$BLOCKED_LABEL" --state open --json number --jq '.[0].number // empty')
+          if [ "$FAILED" = "true" ]; then
+            body="Release run failed: $RUN_URL
+
+          - Trigger: $GITHUB_EVENT_NAME at $GITHUB_SHA
+          - Version: ${VERSION:-unknown}
+          - New SunBrowser builds: ${CHANGED:-none}
+          - Jobs: $JOBS
+
+          Scheduled runs are paused while this issue is open. Push a fix to main (or run the workflow manually); a successful run publishes the release and closes this issue."
+            if [ -n "$issue" ]; then
+              gh issue comment "$issue" --body "$body"
+            else
+              gh label create "$BLOCKED_LABEL" --color B60205 --description "Automatic release is paused" --force
+              gh issue create --title "Automatic release blocked" --label "$BLOCKED_LABEL" --body "$body"
+            fi
+          elif [ -n "$issue" ]; then
+            gh issue close "$issue" --comment "Released v$VERSION: $RUN_URL"
+          fi

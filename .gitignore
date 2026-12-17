@@ -1,0 +1,11 @@
+node_modules/
+javascript/dist/
+python/dist/
+python/build/
+*.egg-info/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+tmp_*
+results/
+.sunbrowser/

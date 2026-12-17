@@ -1,0 +1,87 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check package manifests and versions match
+        run: python scripts/release.py check
+      - name: Build and test JavaScript unit suite
+        run: |
+          cd javascript
+          npm install --no-audit --no-fund
+          npm run build
+          node --test tests/unit.test.mjs
+      - name: Install and test Python unit suite
+        run: |
+          python -m pip install -e ./python pytest
+          cd python
+          python -m pytest -q
+
+  smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x64
+            runner: windows-latest
+          - platform: windows-x86
+            runner: windows-latest
+          - platform: macos-x64
+            runner: macos-15-intel
+          - platform: macos-arm64
+            runner: macos-15
+          - platform: linux-x64
+            runner: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
+    env:
+      # One SunBrowser download for both suites (the default is .sunbrowser next to each test script).
+      MICRYBROWSER_CACHE_DIR: ${{ github.workspace }}/.sunbrowser
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Linux browser dependencies
+        if: runner.os == 'Linux'
+        run: |
+          python -m pip install -e ./python
+          python -m playwright install-deps chromium
+      - uses: actions/cache@v4
+        with:
+          path: .sunbrowser
+          key: micrybrowser-${{ runner.os }}-${{ matrix.platform }}-${{ hashFiles('javascript/src/manifest.json') }}
+          restore-keys: |
+            micrybrowser-${{ runner.os }}-${{ matrix.platform }}-
+      - name: Install JavaScript wrapper
+        run: |
+          cd javascript
+          npm install --no-audit --no-fund
+          npm run build
+      - name: Install Python wrapper
+        run: python -m pip install -e ./python
+      - name: Quick detection smoke (local fingerprint + humanize)
+        shell: bash
+        env:
+          MICRYBROWSER_PLATFORM: ${{ matrix.platform }}
+        run: |
+          (cd javascript && node tests/detection.test.mjs --quick)
+          (cd python && python tests/detection_test.py --quick)
