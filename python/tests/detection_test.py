@@ -56,19 +56,11 @@ def assert_true(condition: Any, message: str) -> None:
 
 
 def expected_platform() -> str:
-    if sys.platform.startswith("win"):
-        return "Win32"
-    if sys.platform == "darwin":
-        return "MacIntel"
-    return "Linux x86_64"
+    return "Win32" if sys.platform.startswith("win") else "Linux x86_64"
 
 
 def expected_ch_platform() -> str:
-    if sys.platform.startswith("win"):
-        return "Windows"
-    if sys.platform == "darwin":
-        return "macOS"
-    return "Linux"
+    return "Windows" if sys.platform.startswith("win") else "Linux"
 
 
 class LocalHandler(BaseHTTPRequestHandler):

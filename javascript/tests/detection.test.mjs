@@ -42,15 +42,11 @@ async function runCheck(name, fn, { blocking = true } = {}) {
 }
 
 function expectedPlatform() {
-  if (process.platform === "win32") return "Win32";
-  if (process.platform === "darwin") return "MacIntel";
-  return "Linux x86_64";
+  return process.platform === "win32" ? "Win32" : "Linux x86_64";
 }
 
 function expectedChPlatform() {
-  if (process.platform === "win32") return "Windows";
-  if (process.platform === "darwin") return "macOS";
-  return "Linux";
+  return process.platform === "win32" ? "Windows" : "Linux";
 }
 
 function assert(condition, message) {

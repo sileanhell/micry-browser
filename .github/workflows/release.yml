@@ -80,10 +80,6 @@ jobs:
             runner: windows-latest
           - platform: windows-x86
             runner: windows-latest
-          - platform: macos-x64
-            runner: macos-15-intel
-          - platform: macos-arm64
-            runner: macos-15
           - platform: linux-x64
             runner: ubuntu-latest
     runs-on: ${{ matrix.runner }}

@@ -2,14 +2,12 @@
 
 Stealth browser wrapper around **AdsPower SunBrowser** for **Playwright** (Python + JavaScript). Every package release pins the SunBrowser builds it was tested with: the manifest is compiled into the package (`javascript/src/manifest.json`, `python/micrybrowser/_manifest.py`), so bundlers and single-file executables carry it too, and the library downloads the binary from it at runtime. A newer SunBrowser therefore arrives only with a new package version.
 
-Supported platforms (every SunBrowser build AdsPower publishes):
+Supported platforms: Windows and Linux (macOS is not supported).
 
 | Platform key | AdsPower system | Runner binary |
 |---|---|---|
 | `windows-x64` | `x64` | `SunBrowser.exe` |
 | `windows-x86` | `x86` | `SunBrowser.exe` |
-| `macos-x64` | `mac` | `SunBrowser.app/Contents/MacOS/SunBrowser` |
-| `macos-arm64` | `arm64` | `SunBrowser.app/Contents/MacOS/SunBrowser` |
 | `linux-x64` | `linux_x64` | `SunBrowser` |
 
 ## How it works
@@ -84,7 +82,7 @@ await ensureBinary();
 await clearCache();
 ```
 
-The Chromium sandbox is on for Windows and macOS and off on Linux (root, containers and restricted user namespaces break it). Override with `launchOptions: { chromiumSandbox }` (JS) or `chromium_sandbox=` (Python).
+The Chromium sandbox is on for Windows and off on Linux (root, containers and restricted user namespaces break it). Override with `launchOptions: { chromiumSandbox }` (JS) or `chromium_sandbox=` (Python).
 
 Proxy notes: HTTP(S) proxies use Playwright's proxy option; SOCKS5 proxies (including `socks5://user:pass@host:port`) are passed to SunBrowser as `--proxy-server=socks5://host:port` with `ProxyUser` / `ProxyPassword` in the extended parameters, because Chromium/Playwright cannot pass SOCKS5 credentials natively. `geoip: true` also works through SOCKS5 (custom SOCKS5 HTTP lookup). Verified end-to-end with a SOCKS5 proxy: traffic exits via the proxy IP (South Africa), timezone `Africa/Johannesburg`, locale `en-ZA`, reCAPTCHA v3 `0.9`, Cloudflare Turnstile PASS.
 
@@ -173,12 +171,12 @@ Use `--quick` to run only local checks.
 
 - **`.github/workflows/release.yml`**: runs daily at 03:17 UTC, on every push to `main`, and on demand.
   1. Discovers the newest SunBrowser build per platform and compares it with the bundled manifest.
-  2. If a platform got a newer build, or the current package version is not yet on npm/PyPI, runs the unit tests and the full JS + Python detection suites on all 5 platforms.
+  2. If a platform got a newer build, or the current package version is not yet on npm/PyPI, runs the unit tests and the full JS + Python detection suites on all 3 platforms.
   3. On success: writes the tested manifest (with the observed `chrome_version`) into both packages, bumps the patch version, commits to `main`, tags `vX.Y.Z`, and publishes to npm and PyPI through trusted publishing (OIDC) for `release.yml`; no registry tokens are stored in the repository.
   4. On failure: opens a `release-blocked` issue (or comments on the open one). Scheduled runs pause while it is open. Push a fix to `main` (or run the workflow manually); a run that passes publishes the release and closes the issue.
 
   To release code changes without a new SunBrowser, run `python scripts/release.py set-version X.Y.Z` and push.
-- **`.github/workflows/ci.yml`**: unit tests, manifest/version consistency check, and quick local detection smoke on all 5 platforms for pushes and PRs.
+- **`.github/workflows/ci.yml`**: unit tests, manifest/version consistency check, and quick local detection smoke on all 3 platforms for pushes and PRs.
 
 ## Known limitations
 

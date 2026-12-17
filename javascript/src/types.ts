@@ -37,7 +37,7 @@ export interface SunBrowserFingerprint {
   userId?: string;
   /** Screen resolution in CSS pixels. */
   screen?: [number, number] | { width: number; height: number };
-  /** navigator.platform value, e.g. "Win32", "MacIntel", "Linux x86_64". */
+  /** navigator.platform value, e.g. "Win32", "Linux x86_64". */
   platform?: string;
   hardwareConcurrency?: number;
   deviceMemory?: number;

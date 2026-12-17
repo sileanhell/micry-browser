@@ -66,52 +66,6 @@ WEBGL_PRESETS = json.loads(
       }
     ]
   },
-  "macos-x64": {
-    "params": {
-      "MAX_TEXTURE_SIZE": 16384,
-      "MAX_CUBE_MAP_TEXTURE_SIZE": 16384,
-      "MAX_RENDERBUFFER_SIZE": 16384,
-      "MAX_VIEWPORT_DIMS": [
-        16384,
-        16384
-      ]
-    },
-    "gpus": [
-      {
-        "vendor": "Google Inc. (Intel)",
-        "renderer": "ANGLE (Intel, ANGLE Metal Renderer: Intel(R) Iris(TM) Plus Graphics 655, Unspecified Version)"
-      },
-      {
-        "vendor": "Google Inc. (Intel)",
-        "renderer": "ANGLE (Intel, ANGLE Metal Renderer: Intel(R) UHD Graphics 630, Unspecified Version)"
-      }
-    ]
-  },
-  "macos-arm64": {
-    "params": {
-      "MAX_TEXTURE_SIZE": 16384,
-      "MAX_CUBE_MAP_TEXTURE_SIZE": 16384,
-      "MAX_RENDERBUFFER_SIZE": 16384,
-      "MAX_VIEWPORT_DIMS": [
-        16384,
-        16384
-      ]
-    },
-    "gpus": [
-      {
-        "vendor": "Google Inc. (Apple)",
-        "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M1, Unspecified Version)"
-      },
-      {
-        "vendor": "Google Inc. (Apple)",
-        "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)"
-      },
-      {
-        "vendor": "Google Inc. (Apple)",
-        "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M3, Unspecified Version)"
-      }
-    ]
-  },
   "linux": {
     "params": {
       "MAX_TEXTURE_SIZE": 16384,

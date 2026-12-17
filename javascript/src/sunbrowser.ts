@@ -113,28 +113,6 @@ function platformDefaults(platform: PlatformKey): {
       screens: [[1920, 1080], [1600, 900], [1366, 768], [1536, 864]],
     };
   }
-  if (platform === "macos-x64") {
-    return {
-      navigatorPlatform: "MacIntel",
-      chPlatform: "macOS",
-      chPlatformVersion: "14.0.0",
-      chArchitecture: "x86",
-      chBitness: "64",
-      uaOs: "Macintosh; Intel Mac OS X 10_15_7",
-      screens: [[1440, 900], [1512, 982], [1728, 1117], [1920, 1080], [2560, 1440]],
-    };
-  }
-  if (platform === "macos-arm64") {
-    return {
-      navigatorPlatform: "MacIntel",
-      chPlatform: "macOS",
-      chPlatformVersion: "14.0.0",
-      chArchitecture: "arm",
-      chBitness: "64",
-      uaOs: "Macintosh; Intel Mac OS X 10_15_7",
-      screens: [[1440, 900], [1512, 982], [1728, 1117], [1920, 1080], [2560, 1440]],
-    };
-  }
   return {
     navigatorPlatform: "Linux x86_64",
     chPlatform: "Linux",
@@ -149,9 +127,7 @@ function platformDefaults(platform: PlatformKey): {
 type WebGLFamily = keyof typeof webglPresets;
 
 function webglFamily(platform: PlatformKey): WebGLFamily {
-  if (platform.startsWith("windows")) return "windows";
-  if (platform === "macos-x64" || platform === "macos-arm64") return platform;
-  return "linux";
+  return platform.startsWith("windows") ? "windows" : "linux";
 }
 
 /** The GPU SunBrowser reports for a profile: a common real GPU of the platform, chosen by userId. */

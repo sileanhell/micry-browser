@@ -9,8 +9,6 @@ import os
 import shutil
 import socket
 import stat
-import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -178,9 +176,7 @@ def _should_be_executable(name: str, mode: int) -> bool:
     normalized = name.replace("\\", "/")
     if normalized.endswith(".exe"):
         return True
-    if "/MacOS/" in normalized:
-        return True
-    if normalized.endswith((".so", ".dylib")) or ".so." in normalized:
+    if normalized.endswith(".so") or ".so." in normalized:
         return True
     if normalized in ("SunBrowser", "chromedriver", "chrome_crashpad_handler"):
         return True
@@ -239,21 +235,11 @@ def _extract_zip(zip_path: Path, dest_dir: Path) -> None:
             pass
 
 
-def _remove_quarantine(directory: Path) -> None:
-    if sys.platform != "darwin":
-        return
-    try:
-        subprocess.run(["xattr", "-cr", str(directory)], capture_output=True, timeout=30)
-    except Exception:  # noqa: BLE001 - best effort
-        pass
-
-
 def _install_from_archive(archive: Path, entry: dict[str, Any], platform_key: str, final_dir: Path) -> None:
     final_dir.parent.mkdir(parents=True, exist_ok=True)
     tmp_dir = Path(tempfile.mkdtemp(prefix=".extract-", dir=final_dir.parent))
     try:
         _extract_zip(archive, tmp_dir)
-        _remove_quarantine(tmp_dir)
         if final_dir.exists():
             shutil.rmtree(final_dir, ignore_errors=True)
         try:

@@ -44,7 +44,6 @@ def test_custom_base64_roundtrip():
 def test_user_agent_and_languages():
     assert "Windows NT 10.0; Win64; x64" in build_user_agent("windows-x64", "158.0.8127.37")
     assert "Chrome/158.0.0.0" in build_user_agent("windows-x64", "158.0.8127.37")
-    assert "Macintosh; Intel Mac OS X 10_15_7" in build_user_agent("macos-arm64", "158.0.8127.37")
     assert "X11; Linux x86_64" in build_user_agent("linux-x64", "158.0.8127.37")
     assert build_accept_language(["en-US", "en"]) == "en-US,en;q=0.9"
     assert resolve_languages(locale="de-DE") == ["de-DE", "de"]
@@ -88,7 +87,7 @@ def test_persistent_profile_keeps_identity():
 def test_bundled_manifest_pins_every_platform():
     manifest = load_manifest()
     assert manifest["schema"] == 1
-    for platform_key in ("windows-x64", "windows-x86", "macos-x64", "macos-arm64", "linux-x64"):
+    for platform_key in ("windows-x64", "windows-x86", "linux-x64"):
         entry = select_entry(manifest, platform_key)
         assert entry["kernel"].isdigit()
         assert entry["url"].endswith(".zip")
@@ -99,7 +98,7 @@ def test_bundled_manifest_pins_every_platform():
     with pytest.raises(RuntimeError):
         select_entry(manifest, "windows-x64", "999")
     with pytest.raises(RuntimeError):
-        select_entry(manifest, "linux-arm64")
+        select_entry(manifest, "macos-arm64")
 
 
 def test_binary_info_without_download():

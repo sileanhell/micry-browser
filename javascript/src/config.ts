@@ -18,9 +18,9 @@ export const MANIFEST_TIMEOUT_MS = 15000;
 export const DOWNLOAD_IDLE_TIMEOUT_MS = 60_000;
 
 // Without a usable GPU (servers, VMs) Playwright's --enable-unsafe-swiftshader is the
-// only way to get WebGL on macOS and Linux. Windows renders on WARP (Direct3D 11)
-// instead, which matches the D3D11 GPUs the WebGL preset reports, so the switch
-// (SwiftShader takes precedence over WARP) is dropped there.
+// only way to get WebGL on Linux. Windows renders on WARP (Direct3D 11) instead,
+// which matches the D3D11 GPUs the WebGL preset reports, so the switch (SwiftShader
+// takes precedence over WARP) is dropped there.
 export function ignoreDefaultArgs(platform: PlatformKey): string[] {
   return platform.startsWith("windows") ? ["--enable-automation", "--enable-unsafe-swiftshader"] : ["--enable-automation"];
 }
@@ -47,18 +47,11 @@ export const SUNBROWSER_DISABLED_FEATURES = [
   "msEdgeUpdateLaunchServicesPreferredVersion",
 ].join(",");
 
-export type PlatformKey =
-  | "windows-x64"
-  | "windows-x86"
-  | "macos-x64"
-  | "macos-arm64"
-  | "linux-x64";
+export type PlatformKey = "windows-x64" | "windows-x86" | "linux-x64";
 
 const PLATFORM_MAP: Record<string, PlatformKey> = {
   "win32-x64": "windows-x64",
   "win32-ia32": "windows-x86",
-  "darwin-x64": "macos-x64",
-  "darwin-arm64": "macos-arm64",
   "linux-x64": "linux-x64",
 };
 
@@ -119,9 +112,7 @@ export function getDownloadCacheDir(cacheDir?: string): string {
 }
 
 export function getExecutableRelativePath(platform: PlatformKey): string {
-  if (platform.startsWith("windows")) return "SunBrowser.exe";
-  if (platform.startsWith("macos")) return path.join("SunBrowser.app", "Contents", "MacOS", "SunBrowser");
-  return "SunBrowser";
+  return platform.startsWith("windows") ? "SunBrowser.exe" : "SunBrowser";
 }
 
 export function getExecutablePath(dir: string, platform: PlatformKey): string {

@@ -11,7 +11,6 @@ import { Readable, Transform } from "node:stream";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as sleep } from "node:timers/promises";
-import { spawnSync } from "node:child_process";
 
 import {
   BUNDLED_MANIFEST,
@@ -189,22 +188,12 @@ async function downloadArchive(entry: ManifestPlatformEntry, cacheDir: string | 
   throw lastError;
 }
 
-function removeQuarantine(dir: string): void {
-  if (process.platform !== "darwin") return;
-  try {
-    spawnSync("xattr", ["-cr", dir], { timeout: 30000 });
-  } catch {
-    // best effort
-  }
-}
-
 async function installFromArchive(archive: string, entry: ManifestPlatformEntry, platform: PlatformKey, finalDir: string): Promise<void> {
   const parent = path.dirname(finalDir);
   await fsp.mkdir(parent, { recursive: true });
   const tmpDir = await fsp.mkdtemp(path.join(parent, ".extract-"));
   try {
     await extractZip(archive, tmpDir);
-    removeQuarantine(tmpDir);
     await fsp.rm(finalDir, { recursive: true, force: true });
     try {
       await fsp.rename(tmpDir, finalDir);

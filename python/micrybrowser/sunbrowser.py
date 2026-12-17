@@ -85,26 +85,6 @@ def _platform_defaults(platform_key: str) -> dict[str, Any]:
             "ua_os": "Windows NT 10.0; Win64; x64",
             "screens": [(1920, 1080), (1600, 900), (1366, 768), (1536, 864)],
         }
-    if platform_key == "macos-x64":
-        return {
-            "navigator_platform": "MacIntel",
-            "ch_platform": "macOS",
-            "ch_platform_version": "14.0.0",
-            "ch_architecture": "x86",
-            "ch_bitness": "64",
-            "ua_os": "Macintosh; Intel Mac OS X 10_15_7",
-            "screens": [(1440, 900), (1512, 982), (1728, 1117), (1920, 1080), (2560, 1440)],
-        }
-    if platform_key == "macos-arm64":
-        return {
-            "navigator_platform": "MacIntel",
-            "ch_platform": "macOS",
-            "ch_platform_version": "14.0.0",
-            "ch_architecture": "arm",
-            "ch_bitness": "64",
-            "ua_os": "Macintosh; Intel Mac OS X 10_15_7",
-            "screens": [(1440, 900), (1512, 982), (1728, 1117), (1920, 1080), (2560, 1440)],
-        }
     return {
         "navigator_platform": "Linux x86_64",
         "ch_platform": "Linux",
@@ -117,11 +97,7 @@ def _platform_defaults(platform_key: str) -> dict[str, Any]:
 
 
 def _webgl_family(platform_key: str) -> str:
-    if platform_key.startswith("windows"):
-        return "windows"
-    if platform_key in ("macos-x64", "macos-arm64"):
-        return platform_key
-    return "linux"
+    return "windows" if platform_key.startswith("windows") else "linux"
 
 
 def webgl_preset_for(platform_key: str, user_id: str) -> dict[str, Any]:

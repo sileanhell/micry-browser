@@ -31,28 +31,6 @@ MANIFEST = json.loads(
       "notes": "Added Chrome 158 kernel",
       "chrome_version": "158.0.8127.37"
     },
-    "macos-x64": {
-      "platform": "macos-x64",
-      "system": "mac",
-      "kernel": "158",
-      "release": "20261124",
-      "url": "https://version-v2.adspower.net/software/browsers/chrome/20261124/SunBrowser-merge-158-20261124.zip",
-      "md5": "956a7b8376803518065bc1d82a55fbce",
-      "size": "379.26MB",
-      "notes": "Added Chrome 158 kernel",
-      "chrome_version": "158.0.8127.37"
-    },
-    "macos-arm64": {
-      "platform": "macos-arm64",
-      "system": "arm64",
-      "kernel": "158",
-      "release": "20261124",
-      "url": "https://version-v2.adspower.net/software/browsers/chrome/20261124/SunBrowser-merge-158-20261124.zip",
-      "md5": "956a7b8376803518065bc1d82a55fbce",
-      "size": "379.26MB",
-      "notes": "Added Chrome 158 kernel",
-      "chrome_version": "158.0.8127.37"
-    },
     "linux-x64": {
       "platform": "linux-x64",
       "system": "linux_x64",

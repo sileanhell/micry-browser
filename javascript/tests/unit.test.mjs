@@ -35,7 +35,6 @@ test("custom base64 round-trips JSON and uses SunBrowser alphabet", () => {
 
 test("user agent and accept-language derive from platform/locale", () => {
   assert.match(buildUserAgent("windows-x64", "158.0.8127.37"), /Windows NT 10\.0; Win64; x64.*Chrome\/158\.0\.0\.0/);
-  assert.match(buildUserAgent("macos-arm64", "158.0.8127.37"), /Macintosh; Intel Mac OS X 10_15_7/);
   assert.match(buildUserAgent("linux-x64", "158.0.8127.37"), /X11; Linux x86_64/);
   assert.equal(buildAcceptLanguage(["en-US", "en"]), "en-US,en;q=0.9");
   assert.deepEqual(resolveLanguages({ locale: "de-DE" }), ["de-DE", "de"]);
@@ -87,7 +86,7 @@ test("persistent profile keeps fingerprint identity across launches", () => {
 test("bundled manifest pins a complete build for every platform", async () => {
   const manifest = await loadManifest();
   assert.equal(manifest.schema, 1);
-  for (const platform of ["windows-x64", "windows-x86", "macos-x64", "macos-arm64", "linux-x64"]) {
+  for (const platform of ["windows-x64", "windows-x86", "linux-x64"]) {
     const entry = selectEntry(manifest, platform);
     assert.match(entry.kernel, /^\d+$/);
     assert.match(entry.url, /\.zip$/);
@@ -97,7 +96,7 @@ test("bundled manifest pins a complete build for every platform", async () => {
   const entry = selectEntry(manifest, "windows-x64");
   assert.equal(selectEntry(manifest, "windows-x64", entry.kernel).release, entry.release);
   assert.throws(() => selectEntry(manifest, "windows-x64", "999"));
-  assert.throws(() => selectEntry(manifest, "linux-arm64"));
+  assert.throws(() => selectEntry(manifest, "macos-arm64"));
 });
 
 test("binaryInfo reports cache state without downloading", async () => {

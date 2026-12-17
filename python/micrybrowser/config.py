@@ -15,9 +15,9 @@ MANIFEST_TIMEOUT = 15
 # Abort a download that receives no data for this long (the total time is unbounded).
 DOWNLOAD_IDLE_TIMEOUT = 60
 # Without a usable GPU (servers, VMs) Playwright's --enable-unsafe-swiftshader is the
-# only way to get WebGL on macOS and Linux. Windows renders on WARP (Direct3D 11)
-# instead, which matches the D3D11 GPUs the WebGL preset reports, so the switch
-# (SwiftShader takes precedence over WARP) is dropped there.
+# only way to get WebGL on Linux. Windows renders on WARP (Direct3D 11) instead,
+# which matches the D3D11 GPUs the WebGL preset reports, so the switch (SwiftShader
+# takes precedence over WARP) is dropped there.
 def ignore_default_args(platform_key: str) -> list[str]:
     if platform_key.startswith("windows"):
         return ["--enable-automation", "--enable-unsafe-swiftshader"]
@@ -54,8 +54,6 @@ _PLATFORMS = {
     ("Windows", "x86"): "windows-x86",
     ("Windows", "i386"): "windows-x86",
     ("Windows", "i686"): "windows-x86",
-    ("Darwin", "arm64"): "macos-arm64",
-    ("Darwin", "x86_64"): "macos-x64",
     ("Linux", "x86_64"): "linux-x64",
     ("Linux", "amd64"): "linux-x64",
 }
@@ -125,11 +123,7 @@ def get_download_cache_dir(cache_dir: str | os.PathLike[str] | None = None) -> P
 
 
 def get_executable_relative_path(platform_key: str) -> Path:
-    if platform_key.startswith("windows"):
-        return Path("SunBrowser.exe")
-    if platform_key.startswith("macos"):
-        return Path("SunBrowser.app") / "Contents" / "MacOS" / "SunBrowser"
-    return Path("SunBrowser")
+    return Path("SunBrowser.exe") if platform_key.startswith("windows") else Path("SunBrowser")
 
 
 def get_executable_path(directory: str | os.PathLike[str], platform_key: str) -> Path:

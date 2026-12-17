@@ -25,8 +25,6 @@ TIMEOUT = 30
 PLATFORMS = {
     "windows-x64": "x64",
     "windows-x86": "x86",
-    "macos-x64": "mac",
-    "macos-arm64": "arm64",
     "linux-x64": "linux_x64",
 }
 
