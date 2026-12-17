@@ -22,13 +22,14 @@ Supported platforms (every SunBrowser build AdsPower publishes):
    - `--protected-userid`, `--protected-screensize`, `--protected-platform`, `--protected-hardwareconcurrency`, `--protected-devicememory`, `--protected-canvasmark`, `--protected-webglmark`, `--protected-audiofp`, `--protected-clientrectfp` (the protected switches SunBrowser actually applies);
    - a normal Chrome User-Agent and matching `UserAgentMetadata` client hints;
    - `--disable-features=...` without `MediaRouter` (Playwright's defaults disable it, which Fingerprint's bot detection flags);
-   - a page init script that quantizes `performance.now()` to 1 ms (keeps `deviceandbrowserinfo.com` timing resolution clean while remaining native-looking);
+   - `Runtime.setMaxCallStackSizeToCapture(0)` after every `Runtime.enable` Playwright sends: Playwright's Runtime domain makes V8 record a 200-frame stack for every `Error`, a depth-dependent timing slope that `deviceandbrowserinfo.com` flags as `hasInconsistentTimingResolution` (JS: patched in-process; Python: a preload passed to the Playwright driver through `NODE_OPTIONS`);
    - a page init script that hides `webdriver` from `in` while returning `false` for `navigator.webdriver` (passes both fpscanner `WEBDRIVER` and Cloudflare Turnstile);
    - `DISABLE_CONSOLE_OUT=true` + `REFUSE_JS_DEBUGGER=true` (SunBrowser's CDP mask, enabled by default via `cdpMask`).
 
 SunBrowser-specific features exposed by the wrappers (not present in CloakBrowser):
 
-- `fingerprint` object: `userId`, `screen`, `platform`, `hardwareConcurrency`, `deviceMemory`, `vendor`, `canvasMark`, `webglMark`, `audioFp`, `clientRectFp`, `webglFp`, `clientHints`, `staticConfig`, `extendedParams`, `automationControlled`, `disableJsDebugger`, `disableSavePassword`, `disableBackgroundMode`, `doNotTrack`, `webrtc`, `geolocation`, `extensions`, `cookiesFile`, `customIcon`;
+- `fingerprint` object: `userId`, `screen`, `platform`, `hardwareConcurrency`, `deviceMemory`, `vendor`, `canvasMark`, `webglMark`, `audioFp`, `clientRectFp`, `webgl`, `webglFp`, `clientHints`, `staticConfig`, `extendedParams`, `automationControlled`, `disableJsDebugger`, `disableSavePassword`, `disableBackgroundMode`, `doNotTrack`, `webrtc`, `geolocation`, `extensions`, `cookiesFile`, `customIcon`;
+- reported GPU (`webgl`): by default every profile reports a common real GPU of its platform (WebGL vendor/renderer, WebGPU adapter info, WebGL size limits), chosen by `userId` and kept in persistent profiles. Hosts without a GPU (servers, CI, VMs) therefore show a normal GPU instead of SwiftShader, llvmpipe or Microsoft Basic Render Driver; without a GPU, rendering still runs on the CPU. Pass `{ vendor, renderer, adapter? }` for a specific GPU, `"native"` to report the host GPU, or `webglFp` for a full SunBrowser WebGL config file;
 - `cdpMask` (hides CDP console/debugger signals; keeps Turnstile passing);
 - WebRTC disable / address spoofing, geolocation spoofing, client-hints metadata, Chrome font/media-device config via `staticConfig`;
 - persistent profiles store the full SunBrowser identity in `<userDataDir>/.micrybrowser-profile.json` (not just a seed), so canvas/WebGL/audio/screen/hardware stay stable across runs.

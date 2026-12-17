@@ -8,7 +8,8 @@ import logging
 import sys
 from typing import Any
 
-from .config import IGNORE_DEFAULT_ARGS
+from ._driver_patch import driver_preload
+from .config import ignore_default_args
 from .download import resolve_binary
 from .geoip import resolve_geoip_async, resolve_geoip_sync
 from .proxy import is_socks_proxy, normalize_proxy
@@ -122,7 +123,7 @@ def _plan_to_playwright_options(
         "executable_path": binary_path,
         "headless": options["headless"],
         "args": plan["args"],
-        "ignore_default_args": IGNORE_DEFAULT_ARGS,
+        "ignore_default_args": ignore_default_args(platform_key),
         # Playwright disables the Chromium sandbox by default. Keep it on where it works
         # out of the box; Linux leaves it off (root, containers, and AppArmor-restricted
         # user namespaces make it fail). Override with chromium_sandbox=...
@@ -281,7 +282,8 @@ def launch(**kwargs: Any) -> Any:
     geo = resolve_geoip_sync(options["proxy"]) if options["geoip"] else None
     plan, launch_options = _prepare(options, geo, extra)
 
-    pw = sync_playwright().start()
+    with driver_preload():
+        pw = sync_playwright().start()
     try:
         browser = pw.chromium.launch(**launch_options)
     except Exception:
@@ -313,7 +315,8 @@ async def launch_async(**kwargs: Any) -> Any:
     geo = await resolve_geoip_async(options["proxy"]) if options["geoip"] else None
     plan, launch_options = await asyncio.to_thread(_prepare, options, geo, extra)
 
-    pw = await async_playwright().start()
+    with driver_preload():
+        pw = await async_playwright().start()
     try:
         browser = await pw.chromium.launch(**launch_options)
     except Exception:
@@ -418,7 +421,8 @@ def launch_persistent_context(user_data_dir: str, **kwargs: Any) -> Any:
         ),
         **extra,
     }
-    pw = sync_playwright().start()
+    with driver_preload():
+        pw = sync_playwright().start()
     try:
         context = pw.chromium.launch_persistent_context(
             user_data_dir,
@@ -459,7 +463,8 @@ async def launch_persistent_context_async(user_data_dir: str, **kwargs: Any) -> 
         ),
         **extra,
     }
-    pw = await async_playwright().start()
+    with driver_preload():
+        pw = await async_playwright().start()
     try:
         context = await pw.chromium.launch_persistent_context(
             user_data_dir,

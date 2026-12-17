@@ -25,6 +25,13 @@ export interface ClientHints {
   bitness?: string;
 }
 
+/** GPU reported through WebGL (UNMASKED_VENDOR/RENDERER_WEBGL) and WebGPU adapter info. */
+export interface WebGLGpu {
+  vendor: string;
+  renderer: string;
+  adapter?: { vendor: string; architecture: string };
+}
+
 export interface SunBrowserFingerprint {
   /** Base64url seed used by SunBrowser for canvas/WebGL/audio. Random when omitted. */
   userId?: string;
@@ -40,8 +47,14 @@ export interface SunBrowserFingerprint {
   webglMark?: string;
   audioFp?: number;
   clientRectFp?: number;
-  /** Path to a SunBrowser WebGL config file. */
+  /** Path to a SunBrowser WebGL config file. Takes precedence over `webgl`. */
   webglFp?: string;
+  /**
+   * GPU to report. Default: a common real GPU of the platform, chosen by `userId`,
+   * so GPU-less hosts (servers, CI, VMs) don't expose a software renderer.
+   * "native" reports the host GPU.
+   */
+  webgl?: WebGLGpu | "native";
   /** Chrome client hints metadata. Derived from the platform/version when omitted. */
   clientHints?: ClientHints;
   /** Extra SunBrowser static config fields (fonts, media devices, mac address, ...). */

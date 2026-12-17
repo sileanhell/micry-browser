@@ -14,7 +14,15 @@ from ._version import __version__ as WRAPPER_VERSION
 MANIFEST_TIMEOUT = 15
 # Abort a download that receives no data for this long (the total time is unbounded).
 DOWNLOAD_IDLE_TIMEOUT = 60
-IGNORE_DEFAULT_ARGS = ["--enable-automation", "--enable-unsafe-swiftshader"]
+# Without a usable GPU (servers, VMs) Playwright's --enable-unsafe-swiftshader is the
+# only way to get WebGL on macOS and Linux. Windows renders on WARP (Direct3D 11)
+# instead, which matches the D3D11 GPUs the WebGL preset reports, so the switch
+# (SwiftShader takes precedence over WARP) is dropped there.
+def ignore_default_args(platform_key: str) -> list[str]:
+    if platform_key.startswith("windows"):
+        return ["--enable-automation", "--enable-unsafe-swiftshader"]
+    return ["--enable-automation"]
+
 
 # Playwright disables MediaRouter via --disable-features, and Fingerprint's bot
 # detection treats a disabled MediaRouter as a bot signal. Override Playwright's

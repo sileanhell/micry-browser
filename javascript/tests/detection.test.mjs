@@ -15,6 +15,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { launch, binaryInfo } from "../dist/index.js";
 import { getPlatformKey } from "../dist/config.js";
+import { webglPresetFor } from "../dist/sunbrowser.js";
 
 const args = process.argv.slice(2);
 const outputPath = args.includes("--output") ? args[args.indexOf("--output") + 1] : null;
@@ -112,17 +113,24 @@ async function fingerprintOf(page) {
       x.fillText("micrybrowser canvas \u2603", 4, 8);
       return c.toDataURL();
     })();
-    const webgl = (() => {
+    const webgl = await (async () => {
       try {
         const c = document.createElement("canvas");
         const g = c.getContext("webgl");
         const e = g && g.getExtension("WEBGL_debug_renderer_info");
-        return e
-          ? {
-              vendor: g.getParameter(e.UNMASKED_VENDOR_WEBGL),
-              renderer: g.getParameter(e.UNMASKED_RENDERER_WEBGL),
-            }
-          : null;
+        if (!e) return null;
+        const workerRenderer = await new Promise((resolve) => {
+          const src = `const g=new OffscreenCanvas(1,1).getContext('webgl');const e=g&&g.getExtension('WEBGL_debug_renderer_info');postMessage(e?g.getParameter(e.UNMASKED_RENDERER_WEBGL):null)`;
+          const w = new Worker(URL.createObjectURL(new Blob([src])));
+          w.onmessage = (ev) => resolve(ev.data);
+          w.onerror = () => resolve("worker error");
+        });
+        return {
+          vendor: g.getParameter(e.UNMASKED_VENDOR_WEBGL),
+          renderer: g.getParameter(e.UNMASKED_RENDERER_WEBGL),
+          maxTextureSize: g.getParameter(g.MAX_TEXTURE_SIZE),
+          workerRenderer,
+        };
       } catch (err) {
         return { error: String(err) };
       }
@@ -263,7 +271,10 @@ async function runLocalChecks() {
 
       await runCheck("local:webgl", () => {
         assert(fp.webgl && !fp.webgl.error, `webgl=${JSON.stringify(fp.webgl)}`);
-        assert(!/SwiftShader|llvmpipe|Software/i.test(fp.webgl.renderer), `software renderer: ${fp.webgl.renderer}`);
+        const expected = webglPresetFor(getPlatformKey(), userId);
+        assert(fp.webgl.vendor === expected.vendor && fp.webgl.renderer === expected.renderer, `GPU ${fp.webgl.vendor} / ${fp.webgl.renderer}, expected preset ${expected.renderer}`);
+        assert(fp.webgl.workerRenderer === fp.webgl.renderer, `worker renderer ${fp.webgl.workerRenderer}`);
+        assert(fp.webgl.maxTextureSize >= 16384, `MAX_TEXTURE_SIZE=${fp.webgl.maxTextureSize} (software renderer limit)`);
         return fp.webgl;
       });
 

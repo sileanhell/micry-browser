@@ -9,7 +9,7 @@ python/micrybrowser/_version.py).
 
 Subcommands:
     check
-        Fail unless both packages carry the same manifest and version.
+        Fail unless both packages carry the same manifest, WebGL presets and version.
     plan --candidate candidate.json --output test-manifest.json
         Merge newer discovered builds into the packaged manifest, write the
         manifest to test, and decide what to publish (GitHub step outputs).
@@ -37,12 +37,15 @@ JS_VERSION = ROOT / "javascript" / "src" / "version.ts"
 JS_MANIFEST = ROOT / "javascript" / "src" / "manifest.json"
 PY_VERSION = ROOT / "python" / "micrybrowser" / "_version.py"
 PY_MANIFEST = ROOT / "python" / "micrybrowser" / "_manifest.py"
+JS_WEBGL_PRESETS = ROOT / "javascript" / "src" / "webgl-presets.json"
+PY_WEBGL_PRESETS = ROOT / "python" / "micrybrowser" / "_webgl_presets.py"
 PLATFORMS = ("windows-x64", "windows-x86", "macos-x64", "macos-arm64", "linux-x64")
 PACKAGE_NAME = "micrybrowser"
 VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 JS_VERSION_RE = re.compile(r'^export const WRAPPER_VERSION = "([^"]+)";$', re.MULTILINE)
 PY_VERSION_RE = re.compile(r'^__version__ = "([^"]+)"$', re.MULTILINE)
 PY_MANIFEST_RE = re.compile(r'^MANIFEST = json\.loads\(\n    r"""\n(.*)\n"""\n\)$', re.MULTILINE | re.DOTALL)
+PY_WEBGL_PRESETS_RE = re.compile(r'^WEBGL_PRESETS = json\.loads\(\n    r"""\n(.*)\n"""\n\)$', re.MULTILINE | re.DOTALL)
 # Each package ships its own copy of these; the repository root holds the source.
 LEGAL_FILES = ("LICENSE", "THIRD_PARTY_NOTICES.md")
 
@@ -74,10 +77,10 @@ def replace_in(path: Path, pattern: re.Pattern[str], value: str) -> None:
         f.write(text[: match.start(1)] + value + text[match.end(1) :])
 
 
-def read_py_manifest() -> dict:
-    match = PY_MANIFEST_RE.search(PY_MANIFEST.read_text(encoding="utf-8"))
+def read_py_json(path: Path, pattern: re.Pattern[str]) -> dict:
+    match = pattern.search(path.read_text(encoding="utf-8"))
     if not match:
-        raise SystemExit(f"{PY_MANIFEST}: MANIFEST not found")
+        raise SystemExit(f"{path}: JSON constant not found")
     return json.loads(match.group(1))
 
 
@@ -107,8 +110,10 @@ def check() -> str:
     if not VERSION_RE.match(version):
         errors.append(f"version must be MAJOR.MINOR.PATCH, got {version!r}")
     js_manifest = load_json(JS_MANIFEST)
-    if js_manifest != read_py_manifest():
+    if js_manifest != read_py_json(PY_MANIFEST, PY_MANIFEST_RE):
         errors.append("javascript/src/manifest.json and python/micrybrowser/_manifest.py differ")
+    if load_json(JS_WEBGL_PRESETS) != read_py_json(PY_WEBGL_PRESETS, PY_WEBGL_PRESETS_RE):
+        errors.append("javascript/src/webgl-presets.json and python/micrybrowser/_webgl_presets.py differ")
     missing = [key for key in PLATFORMS if key not in js_manifest.get("platforms", {})]
     if missing:
         errors.append(f"manifest has no build for {', '.join(missing)}")

@@ -36,5 +36,6 @@ export type {
   ProxyOption,
   SunBrowserFingerprint,
   ClientHints,
+  WebGLGpu,
 } from "./types.js";
 export type { HumanConfig, HumanPreset } from "./human/config.js";

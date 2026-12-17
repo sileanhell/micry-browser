@@ -13,7 +13,8 @@ import os from "node:os";
 import path from "node:path";
 
 import { SUNBROWSER_DISABLED_FEATURES, type PlatformKey } from "./config.js";
-import type { ClientHints, LaunchOptions, SunBrowserFingerprint } from "./types.js";
+import type { ClientHints, LaunchOptions, SunBrowserFingerprint, WebGLGpu } from "./types.js";
+import webglPresets from "./webgl-presets.json" with { type: "json" };
 import { isSocksProxy, normalizeProxy } from "./proxy.js";
 
 const CUSTOM_ALPHABET = "hTy1bfRJz4nLPcBCO7WtmNIaGvVeul5Zo8kq32UxrYw_-0gsjp96SDFXQiEMKdHA";
@@ -145,6 +146,33 @@ function platformDefaults(platform: PlatformKey): {
   };
 }
 
+type WebGLFamily = keyof typeof webglPresets;
+
+function webglFamily(platform: PlatformKey): WebGLFamily {
+  if (platform.startsWith("windows")) return "windows";
+  if (platform === "macos-x64" || platform === "macos-arm64") return platform;
+  return "linux";
+}
+
+/** The GPU SunBrowser reports for a profile: a common real GPU of the platform, chosen by userId. */
+export function webglPresetFor(platform: PlatformKey, userId: string): WebGLGpu {
+  const gpus: WebGLGpu[] = webglPresets[webglFamily(platform)].gpus;
+  return gpus[hashString(userId) % gpus.length];
+}
+
+// SunBrowser's WebGLFP file: the reported vendor/renderer, WebGPU adapter info, and
+// WebGL parameter overrides by GL constant name. The parameters lift software
+// renderers (SwiftShader: 8192) to the limits of the reported GPU class.
+export function buildWebglConfig(platform: PlatformKey, gpu: WebGLGpu): Record<string, unknown> {
+  return {
+    UNMASKED_VENDOR_WEBGL: gpu.vendor,
+    UNMASKED_RENDERER_WEBGL: gpu.renderer,
+    SUPPORTED_EXTENSIONS: [],
+    ...webglPresets[webglFamily(platform)].params,
+    ...(gpu.adapter ? { GPUAdapterInfo: gpu.adapter } : {}),
+  };
+}
+
 export function chromeMajor(chromeVersion: string): string {
   return chromeVersion.split(".")[0] || chromeVersion;
 }
@@ -189,6 +217,8 @@ export interface ResolvedFingerprint {
   webrtc?: SunBrowserFingerprint["webrtc"];
   geolocation?: SunBrowserFingerprint["geolocation"];
   webglFp?: string;
+  /** Reported GPU; undefined keeps the host GPU. */
+  webgl?: WebGLGpu;
   cookiesFile?: string;
   customIcon?: string;
   extensions: string[];
@@ -249,6 +279,7 @@ export function resolveFingerprint(
   const deviceMemory = fp.deviceMemory ?? randomFrom([4, 8]);
   const canvasMark = fp.canvasMark ?? userId;
   const webglMark = fp.webglMark ?? userId;
+  const webgl = fp.webgl === "native" ? undefined : (fp.webgl ?? webglPresetFor(platform, userId));
   const audioFp = fp.audioFp ?? 1;
   const clientRectFp = fp.clientRectFp ?? (hashString(userId) % 20000) + 1;
 
@@ -281,6 +312,7 @@ export function resolveFingerprint(
     webrtc: fp.webrtc,
     geolocation: fp.geolocation,
     webglFp: fp.webglFp,
+    webgl,
     cookiesFile: fp.cookiesFile,
     customIcon: fp.customIcon,
     extensions: [...(options.extensionPaths ?? []), ...(fp.extensions ?? [])],
@@ -301,6 +333,7 @@ export function resolveFingerprint(
       vendor: fp.vendor,
       canvasMark,
       webglMark,
+      webgl: webgl ?? "native",
       audioFp,
       clientRectFp,
     });
@@ -472,6 +505,11 @@ export async function createSunBrowserPlan(input: PlanInput): Promise<SunBrowser
       extendedParams.StaticConfig = staticPath;
       extendedParams.DynamicConfig = dynamicPath;
 
+      if (!fp.webglFp && fp.webgl) {
+        const webglPath = path.join(configDir, "webgl.json");
+        fs.writeFileSync(webglPath, JSON.stringify(buildWebglConfig(platform, fp.webgl)), "utf-8");
+        extendedParams.WebGLFP = webglPath;
+      }
       const ua = options.userAgent ?? buildUserAgent(platform, chromeVersion);
       baseArgs.push(
         `--user-agent=${ua}`,

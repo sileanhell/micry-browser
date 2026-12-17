@@ -10,7 +10,7 @@ import type {
   LaunchOptions as PlaywrightLaunchOptions,
 } from "playwright-core";
 
-import { IGNORE_DEFAULT_ARGS } from "./config.js";
+import { ignoreDefaultArgs } from "./config.js";
 import { PAGE_INIT_SCRIPT } from "./stealth.js";
 import { resolveBinary } from "./download.js";
 import { resolveGeoip } from "./geoip.js";
@@ -23,6 +23,9 @@ import type {
 } from "./types.js";
 import { resolveConfig, type HumanConfig, type HumanPreset } from "./human/config.js";
 import { patchBrowser, patchContext } from "./human/patch.js";
+import { installCdpStackCapturePatch } from "./cdp.js";
+
+installCdpStackCapturePatch();
 
 function resolveHumanConfig(
   preset: HumanPreset | undefined,
@@ -106,7 +109,7 @@ async function buildLaunchPlan(
     executablePath: resolved.binaryPath,
     headless: resolvedOptions.headless ?? true,
     args: plan.args,
-    ignoreDefaultArgs: IGNORE_DEFAULT_ARGS,
+    ignoreDefaultArgs: ignoreDefaultArgs(resolved.platform),
     // Playwright disables the Chromium sandbox by default. Keep it on where it works
     // out of the box; Linux leaves it off (root, containers, and AppArmor-restricted
     // user namespaces make it fail). Override with launchOptions.chromiumSandbox.

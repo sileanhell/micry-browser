@@ -293,3 +293,43 @@ def test_sunbrowser_args_keep_mediarouter_enabled():
         assert "--disable-blink-features=AutomationControlled" not in plan["args"]
     finally:
         plan["cleanup"]()
+
+
+def test_profiles_report_platform_gpu_unless_webgl_native(tmp_path: Path):
+    from micrybrowser.sunbrowser import create_sunbrowser_plan, webgl_preset_for
+
+    user_id = "MDEyMzQ1Njc4OWFiY2RlZg"
+
+    def webgl_config_of(fingerprint: dict) -> dict | None:
+        plan = create_sunbrowser_plan(
+            platform_key="linux-x64",
+            chrome_version="158.0.8127.37",
+            fingerprint={"user_id": user_id, **fingerprint},
+        )
+        try:
+            encoded = next(a for a in plan["args"] if a.startswith("--extended-parameters="))
+            path = json.loads(custom_base64_decode(encoded[len("--extended-parameters="):])).get("WebGLFP")
+            return json.loads(Path(path).read_text(encoding="utf-8")) if path else None
+        finally:
+            plan["cleanup"]()
+
+    # Same user_id -> same GPU in the JS package (tests/unit.test.mjs).
+    assert webgl_preset_for("linux-x64", user_id)["renderer"] == "ANGLE (Intel, Mesa Intel(R) UHD Graphics 620 (KBL GT2), OpenGL 4.6)"
+    assert webgl_preset_for("windows-x64", user_id)["renderer"] == "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+
+    config = webgl_config_of({})
+    assert config["UNMASKED_VENDOR_WEBGL"] == "Google Inc. (Intel)"
+    assert config["UNMASKED_RENDERER_WEBGL"] == webgl_preset_for("linux-x64", user_id)["renderer"]
+    assert config["MAX_TEXTURE_SIZE"] == 16384
+    assert config["GPUAdapterInfo"] == {"vendor": "intel", "architecture": "gen-9"}
+
+    custom = webgl_config_of({"webgl": {"vendor": "Google Inc. (AMD)", "renderer": "ANGLE (AMD, X, OpenGL 4.6)"}})
+    assert custom["UNMASKED_RENDERER_WEBGL"] == "ANGLE (AMD, X, OpenGL 4.6)"
+    assert "GPUAdapterInfo" not in custom
+
+    assert webgl_config_of({"webgl": "native"}) is None
+
+    first = resolve_fingerprint({"webgl": "native"}, "linux-x64", "158.0.8127.37", tmp_path)
+    second = resolve_fingerprint(None, "linux-x64", "158.0.8127.37", tmp_path)
+    assert first["webgl"] is None
+    assert second["webgl"] is None, "a native profile stays native"

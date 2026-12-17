@@ -304,3 +304,49 @@ test("SunBrowser args override Playwright feature list without disabling MediaRo
     await plan.cleanup();
   }
 });
+
+test("profiles report a real platform GPU through WebGLFP unless webgl is native", async () => {
+  const { createSunBrowserPlan, webglPresetFor } = await import("../dist/sunbrowser.js");
+  const userId = Buffer.from("0123456789abcdef").toString("base64url");
+  const webglConfigOf = async (fingerprint) => {
+    const plan = await createSunBrowserPlan({
+      options: { fingerprint: { userId, ...fingerprint } },
+      platform: "linux-x64",
+      chromeVersion: "158.0.8127.37",
+      headless: true,
+    });
+    try {
+      const encoded = plan.args.find((arg) => arg.startsWith("--extended-parameters=")).slice("--extended-parameters=".length);
+      const file = JSON.parse(customBase64Decode(encoded)).WebGLFP;
+      return file ? JSON.parse(fs.readFileSync(file, "utf-8")) : undefined;
+    } finally {
+      await plan.cleanup();
+    }
+  };
+
+  // Same userId -> same GPU in the Python package (tests/test_unit.py).
+  assert.equal(webglPresetFor("linux-x64", userId).renderer, "ANGLE (Intel, Mesa Intel(R) UHD Graphics 620 (KBL GT2), OpenGL 4.6)");
+  assert.equal(webglPresetFor("windows-x64", userId).renderer, "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0 ps_5_0, D3D11)");
+
+  const config = await webglConfigOf({});
+  assert.equal(config.UNMASKED_VENDOR_WEBGL, "Google Inc. (Intel)");
+  assert.equal(config.UNMASKED_RENDERER_WEBGL, webglPresetFor("linux-x64", userId).renderer);
+  assert.equal(config.MAX_TEXTURE_SIZE, 16384);
+  assert.deepEqual(config.GPUAdapterInfo, { vendor: "intel", architecture: "gen-9" });
+
+  const custom = await webglConfigOf({ webgl: { vendor: "Google Inc. (AMD)", renderer: "ANGLE (AMD, X, OpenGL 4.6)" } });
+  assert.equal(custom.UNMASKED_RENDERER_WEBGL, "ANGLE (AMD, X, OpenGL 4.6)");
+  assert.equal(custom.GPUAdapterInfo, undefined);
+
+  assert.equal(await webglConfigOf({ webgl: "native" }), undefined);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "micry-webgl-"));
+  try {
+    const first = resolveFingerprint({ fingerprint: { webgl: "native" } }, "linux-x64", "158.0.8127.37", dir);
+    const second = resolveFingerprint({}, "linux-x64", "158.0.8127.37", dir);
+    assert.equal(first.webgl, undefined);
+    assert.equal(second.webgl, undefined, "a native profile stays native");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

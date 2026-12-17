@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ._webgl_presets import WEBGL_PRESETS
 from .config import SUNBROWSER_DISABLED_FEATURES
 from .proxy import is_socks_proxy, normalize_proxy
 
@@ -115,6 +116,33 @@ def _platform_defaults(platform_key: str) -> dict[str, Any]:
     }
 
 
+def _webgl_family(platform_key: str) -> str:
+    if platform_key.startswith("windows"):
+        return "windows"
+    if platform_key in ("macos-x64", "macos-arm64"):
+        return platform_key
+    return "linux"
+
+
+def webgl_preset_for(platform_key: str, user_id: str) -> dict[str, Any]:
+    """The GPU SunBrowser reports for a profile: a common real GPU of the platform, chosen by user_id."""
+    gpus = WEBGL_PRESETS[_webgl_family(platform_key)]["gpus"]
+    return dict(gpus[_hash_string(user_id) % len(gpus)])
+
+
+def build_webgl_config(platform_key: str, gpu: dict[str, Any]) -> dict[str, Any]:
+    """SunBrowser's WebGLFP file: the reported vendor/renderer, WebGPU adapter info, and
+    WebGL parameter overrides by GL constant name. The parameters lift software
+    renderers (SwiftShader: 8192) to the limits of the reported GPU class."""
+    return {
+        "UNMASKED_VENDOR_WEBGL": gpu["vendor"],
+        "UNMASKED_RENDERER_WEBGL": gpu["renderer"],
+        "SUPPORTED_EXTENSIONS": [],
+        **WEBGL_PRESETS[_webgl_family(platform_key)]["params"],
+        **({"GPUAdapterInfo": gpu["adapter"]} if gpu.get("adapter") else {}),
+    }
+
+
 def build_user_agent(platform_key: str, chrome_version: str) -> str:
     defaults = _platform_defaults(platform_key)
     major = chrome_version.split(".")[0] or chrome_version
@@ -211,6 +239,8 @@ def resolve_fingerprint(
     mem = int(fp.get("device_memory") or random.choice([4, 8]))
     canvas_mark = str(fp.get("canvas_mark") or user_id)
     webgl_mark = str(fp.get("webgl_mark") or user_id)
+    webgl_choice = fp.get("webgl")
+    webgl = None if webgl_choice == "native" else (webgl_choice or webgl_preset_for(platform_key, user_id))
     audio_fp = fp.get("audio_fp", 1)
     client_rect_fp = int(fp.get("client_rect_fp") or (_hash_string(user_id) % 20000) + 1)
     derived_hints = {
@@ -241,6 +271,7 @@ def resolve_fingerprint(
         "webrtc": fp.get("webrtc"),
         "geolocation": fp.get("geolocation"),
         "webgl_fp": fp.get("webgl_fp"),
+        "webgl": webgl,
         "cookies_file": fp.get("cookies_file"),
         "custom_icon": fp.get("custom_icon"),
         "extensions": list(extensions or []) + list(fp.get("extensions") or []),
@@ -262,6 +293,7 @@ def resolve_fingerprint(
                 "vendor": fp.get("vendor"),
                 "canvas_mark": canvas_mark,
                 "webgl_mark": webgl_mark,
+                "webgl": webgl or "native",
                 "audio_fp": audio_fp,
                 "client_rect_fp": client_rect_fp,
             },
@@ -453,6 +485,10 @@ def create_sunbrowser_plan(
         )
         extended["StaticConfig"] = str(static_path)
         extended["DynamicConfig"] = str(dynamic_path)
+        if not fp["webgl_fp"] and fp["webgl"]:
+            webgl_path = Path(config_dir) / "webgl.json"
+            webgl_path.write_text(json.dumps(build_webgl_config(platform_key, fp["webgl"])), encoding="utf-8")
+            extended["WebGLFP"] = str(webgl_path)
 
         ua = user_agent or build_user_agent(platform_key, chrome_version)
         base_args.extend(

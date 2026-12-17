@@ -23,6 +23,7 @@ from typing import Any
 
 from micrybrowser import binary_info, launch
 from micrybrowser.config import get_platform_key
+from micrybrowser.sunbrowser import webgl_preset_for
 
 CHECKS: list[dict[str, Any]] = []
 STARTED_AT = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
@@ -116,12 +117,24 @@ FP_JS = """async () => {
     x.fillText("micrybrowser canvas \\u2603", 4, 8);
     return c.toDataURL();
   })();
-  const webgl = (() => {
+  const webgl = await (async () => {
     try {
       const c = document.createElement("canvas");
       const g = c.getContext("webgl");
       const e = g && g.getExtension("WEBGL_debug_renderer_info");
-      return e ? { vendor: g.getParameter(e.UNMASKED_VENDOR_WEBGL), renderer: g.getParameter(e.UNMASKED_RENDERER_WEBGL) } : null;
+      if (!e) return null;
+      const workerRenderer = await new Promise((resolve) => {
+        const src = "const g=new OffscreenCanvas(1,1).getContext('webgl');const e=g&&g.getExtension('WEBGL_debug_renderer_info');postMessage(e?g.getParameter(e.UNMASKED_RENDERER_WEBGL):null)";
+        const w = new Worker(URL.createObjectURL(new Blob([src])));
+        w.onmessage = (ev) => resolve(ev.data);
+        w.onerror = () => resolve("worker error");
+      });
+      return {
+        vendor: g.getParameter(e.UNMASKED_VENDOR_WEBGL),
+        renderer: g.getParameter(e.UNMASKED_RENDERER_WEBGL),
+        maxTextureSize: g.getParameter(g.MAX_TEXTURE_SIZE),
+        workerRenderer,
+      };
     } catch (err) { return { error: String(err) }; }
   })();
   const audioHash = await (async () => {
@@ -305,9 +318,16 @@ def run_local_checks() -> tuple[str | None, dict[str, Any]]:
             run_check("local:client_hints", client_hints)
 
             def webgl_check() -> dict[str, Any]:
-                assert_true(fp["webgl"] and not fp["webgl"].get("error"), f"webgl={fp['webgl']}")
-                assert_true(not re.search("SwiftShader|llvmpipe|Software", fp["webgl"]["renderer"], re.I), f"software renderer: {fp['webgl']['renderer']}")
-                return fp["webgl"]
+                webgl = fp["webgl"]
+                assert_true(webgl and not webgl.get("error"), f"webgl={webgl}")
+                expected = webgl_preset_for(get_platform_key(), user_id)
+                assert_true(
+                    webgl["vendor"] == expected["vendor"] and webgl["renderer"] == expected["renderer"],
+                    f"GPU {webgl['vendor']} / {webgl['renderer']}, expected preset {expected['renderer']}",
+                )
+                assert_true(webgl["workerRenderer"] == webgl["renderer"], f"worker renderer {webgl['workerRenderer']}")
+                assert_true(webgl["maxTextureSize"] >= 16384, f"MAX_TEXTURE_SIZE={webgl['maxTextureSize']} (software renderer limit)")
+                return webgl
 
             run_check("local:webgl", webgl_check)
 
