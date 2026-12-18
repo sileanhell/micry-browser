@@ -7,7 +7,8 @@ name = "micrybrowser"
 dynamic = ["version"]
 description = "Stealth browser wrapper around AdsPower SunBrowser for Playwright; each release pins a tested SunBrowser build."
 license = "MIT"
-license-files = ["LICENSE"]
+# THIRD_PARTY_NOTICES.md carries the MIT notice of the CloakBrowser code in micrybrowser/human/.
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 requires-python = ">=3.9"
 keywords = [
   "stealth",
@@ -46,7 +47,7 @@ path = "micrybrowser/_version.py"
 packages = ["micrybrowser"]
 
 [tool.hatch.build.targets.sdist]
-include = ["micrybrowser", "pyproject.toml", "tests", "LICENSE"]
+include = ["micrybrowser", "pyproject.toml", "tests", "LICENSE", "THIRD_PARTY_NOTICES.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

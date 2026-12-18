@@ -2,7 +2,7 @@
 
 Stealth Playwright wrapper around **AdsPower SunBrowser** for JavaScript and Python. SunBrowser is downloaded automatically on first launch (Windows x64, Linux x64).
 
-By default the fingerprint is random on every launch. Pass `fingerprint` explicitly, or use a persistent profile, to keep it stable between launches.
+By default the fingerprint is random on every launch. Pass `fingerprint.userId` (or explicit marks), or use a persistent profile, to keep it stable between launches.
 
 ## JavaScript
 
@@ -21,7 +21,7 @@ const browser = await launch();
 // Optional launch parameters (all omitted in the minimal example):
 // const browser = await launch({
 //   headless: true,                 // headless mode
-//   proxy: "http://user:pass@host:8080", // HTTP(S) or socks5://
+//   proxy: "socks5://user:pass@host:1080", // http, https, socks4(a), socks5(h); credentials go through a local relay
 //   geoip: true,                    // timezone and locale from proxy IP
 //   locale: "en-US",                // language
 //   timezone: "America/New_York",   // timezone
@@ -29,12 +29,12 @@ const browser = await launch();
 //   userAgent: "Custom UA",         // custom User-Agent
 //   humanize: true,                 // human-like mouse, keyboard, scroll
 //   cdpMask: true,                  // hide CDP console/debugger signals
-//   googleDocsOffline: true,        // Google Docs Offline extension
+//   googleDocsOffline: true,        // Google Docs Offline extension (skipped with a warning if the download fails)
 //   stealthArgs: true,              // default anti-detect args
 //   args: [],                       // extra Chromium args
 //   browserVersion: "158",          // pin SunBrowser kernel
-//   fingerprint: {                  // random when omitted; set explicitly to keep stable
-//     userId: "seed",               // seed for canvas/webgl/audio
+//   fingerprint: {                  // random when omitted
+//     userId: "seed",               // seed for canvas/webgl/audio; set it to keep the fingerprint stable
 //     screen: [1920, 1080],         // screen resolution
 //     platform: "Win32",            // navigator.platform
 //     hardwareConcurrency: 8,       // CPU cores
@@ -70,7 +70,7 @@ browser = launch()
 # Optional launch parameters (all omitted in the minimal example):
 # browser = launch(
 #     headless=True,                    # headless mode
-#     proxy="http://user:pass@host:8080",  # HTTP(S) or socks5://
+#     proxy="socks5://user:pass@host:1080",  # http, https, socks4(a), socks5(h); credentials go through a local relay
 #     geoip=True,                       # timezone and locale from proxy IP
 #     locale="en-US",                   # language
 #     timezone="America/New_York",      # timezone
@@ -78,12 +78,12 @@ browser = launch()
 #     user_agent="Custom UA",           # custom User-Agent
 #     humanize=True,                    # human-like mouse, keyboard, scroll
 #     cdp_mask=True,                    # hide CDP console/debugger signals
-#     google_docs_offline=True,         # Google Docs Offline extension
+#     google_docs_offline=True,         # Google Docs Offline extension (skipped with a warning if the download fails)
 #     stealth_args=True,                # default anti-detect args
 #     args=[],                          # extra Chromium args
 #     browser_version="158",            # pin SunBrowser kernel
-#     fingerprint={                     # random when omitted; set explicitly to keep stable
-#         "user_id": "seed",            # seed for canvas/webgl/audio
+#     fingerprint={                     # random when omitted
+#         "user_id": "seed",            # seed for canvas/webgl/audio; set it to keep the fingerprint stable
 #         "screen": [1920, 1080],       # screen resolution
 #         "platform": "Win32",          # navigator.platform
 #         "hardware_concurrency": 8,    # CPU cores

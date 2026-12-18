@@ -48,7 +48,7 @@ PY_VERSION_RE = re.compile(r'^__version__ = "([^"]+)"$', re.MULTILINE)
 PY_MANIFEST_RE = re.compile(r'^MANIFEST = json\.loads\(\n    r"""\n(.*)\n"""\n\)$', re.MULTILINE | re.DOTALL)
 PY_WEBGL_PRESETS_RE = re.compile(r'^WEBGL_PRESETS = json\.loads\(\n    r"""\n(.*)\n"""\n\)$', re.MULTILINE | re.DOTALL)
 # Each package ships its own copy of these; the repository root holds the source.
-LEGAL_FILES = ("LICENSE",)
+PACKAGE_FILES = ("LICENSE", "THIRD_PARTY_NOTICES.md")
 
 
 def load_json(path: Path) -> dict:
@@ -124,7 +124,7 @@ def check() -> str:
     missing = [key for key in PLATFORMS if key not in js_manifest.get("platforms", {})]
     if missing:
         errors.append(f"manifest has no build for {', '.join(missing)}")
-    for name in LEGAL_FILES:
+    for name in PACKAGE_FILES:
         for package in ("javascript", "python"):
             copy = ROOT / package / name
             if not copy.is_file() or copy.read_bytes() != (ROOT / name).read_bytes():

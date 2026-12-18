@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import base64
 import hashlib
 import io
 import json
@@ -30,7 +32,7 @@ from micrybrowser import (
 )
 from micrybrowser.config import get_executable_relative_path, get_platform_key
 from micrybrowser.human.config import resolve_config
-from micrybrowser.proxy import normalize_proxy
+from micrybrowser.proxy import ProxyRelay, _pipe, needs_relay, normalize_proxy, open_tunnel
 
 
 def test_custom_base64_roundtrip():
@@ -145,6 +147,74 @@ def test_proxy_normalization():
     assert obj["bypass"] == ".google.com"
 
 
+async def _splice(reader, writer, host: str, port: int, reply: bytes) -> None:
+    remote_reader, remote_writer = await asyncio.open_connection(host, port)
+    writer.write(reply)
+    await asyncio.gather(_pipe(reader, remote_writer), _pipe(remote_reader, writer))
+
+
+async def _fake_http_proxy(reader, writer) -> None:
+    """Upstream HTTP proxy that requires u:p."""
+    head = (await reader.readuntil(b"\r\n\r\n")).decode()
+    if f"Proxy-Authorization: Basic {base64.b64encode(b'u:p').decode()}" not in head:
+        writer.write(b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n")
+        writer.close()
+        return
+    host, port = head.split(" ")[1].rsplit(":", 1)
+    await _splice(reader, writer, host, int(port), b"HTTP/1.1 200 Connection established\r\n\r\n")
+
+
+async def _fake_socks5_proxy(reader, writer) -> None:
+    """Upstream SOCKS5 proxy that requires u:p."""
+    await reader.readexactly((await reader.readexactly(2))[1])
+    writer.write(b"\x05\x02")
+    user = await reader.readexactly((await reader.readexactly(2))[1])
+    password = await reader.readexactly((await reader.readexactly(1))[0])
+    if (user, password) != (b"u", b"p"):
+        writer.write(b"\x01\x01")
+        writer.close()
+        return
+    writer.write(b"\x01\x00")
+    await reader.readexactly(4)
+    host = socket.inet_ntoa(await reader.readexactly(4))
+    port = int.from_bytes(await reader.readexactly(2), "big")
+    await _splice(reader, writer, host, port, b"\x05\x00\x00\x01" + bytes(6))
+
+
+async def _echo(reader, writer) -> None:
+    await _pipe(reader, writer)
+
+
+def test_proxy_relay_gives_browser_credential_free_socks5_endpoint():
+    assert needs_relay(normalize_proxy("socks5://u:p@host:1080"))
+    assert needs_relay(normalize_proxy("socks5h://host:1080"))
+    assert not needs_relay(normalize_proxy("host:8080"))
+
+    async def scenario() -> None:
+        echo = await asyncio.start_server(_echo, "127.0.0.1", 0)
+        echo_port = echo.sockets[0].getsockname()[1]
+        for scheme, handler in (("http", _fake_http_proxy), ("socks5", _fake_socks5_proxy)):
+            upstream = await asyncio.start_server(handler, "127.0.0.1", 0)
+            port = upstream.sockets[0].getsockname()[1]
+            relay = ProxyRelay(normalize_proxy(f"{scheme}://u:p@127.0.0.1:{port}"))
+            denied = ProxyRelay(normalize_proxy(f"{scheme}://u:wrong@127.0.0.1:{port}"))
+            try:
+                assert re.fullmatch(r"socks5://127\.0\.0\.1:\d+", relay.server)
+                reader, writer = await open_tunnel(normalize_proxy(relay.server), "127.0.0.1", echo_port)
+                writer.write(b"ping")
+                assert await reader.readexactly(4) == b"ping"
+                writer.close()
+                with pytest.raises(OSError, match="could not reach"):
+                    await open_tunnel(normalize_proxy(denied.server), "127.0.0.1", echo_port)
+            finally:
+                relay.close()
+                denied.close()
+                upstream.close()
+        echo.close()
+
+    asyncio.run(scenario())
+
+
 def test_zip_extraction_and_symlink():
     from micrybrowser.download import _extract_zip
 
@@ -247,9 +317,7 @@ def test_install_resumes_partial_download_and_takes_over_dead_installers_lock():
             dead.wait()
             (build["platform_dir"] / "1-2.lock").write_text(f"{dead.pid}@{socket.gethostname()}")
 
-            binary_path, _, _ = resolve_binary(
-                manifest_path=build["manifest_path"], cache_dir=cache, google_docs_offline=False
-            )
+            binary_path, _, _ = resolve_binary(manifest_path=build["manifest_path"], cache_dir=cache)
 
             assert ranges == [f"bytes={half}-"]
             assert binary_path == str(build["install_dir"] / get_executable_relative_path(build["platform"]))
@@ -279,9 +347,7 @@ def test_second_installer_waits_for_lock_holder():
 
         timer = threading.Timer(0.3, finish_install)
         timer.start()
-        binary_path, _, _ = resolve_binary(
-            manifest_path=build["manifest_path"], cache_dir=cache, google_docs_offline=False
-        )
+        binary_path, _, _ = resolve_binary(manifest_path=build["manifest_path"], cache_dir=cache)
         timer.join()
         assert binary_path == str(exe)
         assert lock.exists(), "the waiter must not touch the holder's lock"

@@ -87,15 +87,20 @@ export interface SunBrowserFingerprint {
 export interface LaunchOptions {
   /** Run in headless mode (default: true). */
   headless?: boolean;
-  /** Proxy URL string or Playwright-style proxy object. */
+  /**
+   * Proxy URL string or Playwright-style proxy object: http, https, socks4(a),
+   * socks5(h). Proxies with credentials go through a local SOCKS5 relay, so the
+   * browser itself connects to 127.0.0.1 without credentials.
+   */
   proxy?: ProxyOption;
   /** Additional Chromium/SunBrowser CLI arguments. */
   args?: string[];
   /** Chrome extension paths to load. */
   extensionPaths?: string[];
   /**
-   * Download and load the Google Docs Offline extension (default: true).
-   * Set false to launch without it.
+   * Download and load the Google Docs Offline extension (default: true). When
+   * the Chrome Web Store is unreachable, the browser launches without it and a
+   * warning is emitted. Set false to skip it.
    */
   googleDocsOffline?: boolean;
   /** Include default stealth args/config (default: true). */

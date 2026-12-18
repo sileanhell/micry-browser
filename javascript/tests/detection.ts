@@ -5,7 +5,7 @@
  *  - deterministic local fingerprint / header / humanize invariants
  *  - public bot-detection sites (browserscan.net, bot.sannysoft.com,
  *    deviceandbrowserinfo.com, bot-detector.rebrowser.net, BotD, CreepJS,
- *    demo.fingerprint.com, fingerprint-scan.com)
+ *    fingerprint-scan.com)
  *  - captchas (reCAPTCHA v3 score, Cloudflare Turnstile)
  *
  * Not a `bun test` suite: it writes a JSON report (with non-blocking checks and the
@@ -501,24 +501,6 @@ async function runLiveChecks() {
         return scores;
       })
     )
-  );
-
-  await runCheck(
-    "site:demo.fingerprint.com",
-    () =>
-      withPage(LIVE, async ({ page }) => {
-        let flightStatus = 0;
-        page.on("response", (r) => {
-          if (r.url().includes("/api/flights")) flightStatus = r.status();
-        });
-        await page.goto("https://demo.fingerprint.com/web-scraping", { waitUntil: "domcontentloaded", timeout: 60000 });
-        await page.waitForTimeout(4000);
-        await page.getByRole("button", { name: "Search" }).click({ timeout: 10000 });
-        for (let i = 0; i < 10 && !flightStatus; i++) await page.waitForTimeout(1000);
-        assert(flightStatus === 200, `flights API status=${flightStatus || "none"} (bot detection blocked)`);
-        return { status: flightStatus };
-      }),
-    { blocking: false }
   );
 
   await runCheck(

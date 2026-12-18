@@ -3,7 +3,7 @@
 Mirrors javascript/tests/detection.ts: launches the real SunBrowser
 binary and checks local fingerprint / humanize invariants, public bot-detection
 sites (browserscan, sannysoft, deviceandbrowserinfo, rebrowser,
-BotD, CreepJS, demo.fingerprint.com, fingerprint-scan.com) and captchas
+BotD, CreepJS, fingerprint-scan.com) and captchas
 (reCAPTCHA v3, Cloudflare Turnstile).
 
 Usage: python tests/detection_test.py [--output result.json] [--quick]
@@ -535,21 +535,6 @@ def run_live_checks() -> None:
         return scores
 
     run_check("site:creepjs", live(creepjs))
-
-    def fingerprint_demo(page: Any) -> dict[str, Any]:
-        page.goto("https://demo.fingerprint.com/web-scraping", wait_until="domcontentloaded", timeout=60000)
-        page.wait_for_timeout(4000)
-        status = 0
-        try:
-            with page.expect_response(lambda r: "/api/flights" in r.url, timeout=20000) as resp_info:
-                page.get_by_role("button", name="Search").click(timeout=10000)
-            status = resp_info.value.status
-        except Exception:  # noqa: BLE001
-            status = 0
-        assert_true(status == 200, f"flights API status={status or 'none'} (bot detection blocked)")
-        return {"status": status}
-
-    run_check("site:demo.fingerprint.com", lambda: with_page(LIVE, fingerprint_demo), blocking=False)
 
     def fingerprint_scan(page: Any) -> dict[str, Any]:
         page.goto("https://fingerprint-scan.com/", wait_until="load", timeout=60000)

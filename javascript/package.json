@@ -1,6 +1,6 @@
 {
   "name": "micrybrowser",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Stealth browser wrapper around AdsPower SunBrowser for Playwright; each release pins a tested SunBrowser build.",
   "type": "module",
   "main": "./dist/index.js",
@@ -15,7 +15,8 @@
   },
   "files": [
     "dist",
-    "LICENSE"
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",

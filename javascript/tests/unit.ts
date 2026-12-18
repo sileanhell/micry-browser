@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
 import http from "node:http";
-import type { AddressInfo } from "node:net";
+import net, { type AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -20,7 +20,7 @@ import {
   resolveBinary,
   selectEntry,
 } from "../src/index.js";
-import { normalizeProxy } from "../src/proxy.js";
+import { needsRelay, normalizeProxy, openTunnel, startProxyRelay } from "../src/proxy.js";
 import { createSunBrowserPlan, mergeArgs, webglPresetFor } from "../src/sunbrowser.js";
 import { extractZip } from "../src/zip.js";
 import { resolveConfig } from "../src/human/config.js";
@@ -147,6 +147,88 @@ test("proxy normalization splits credentials", () => {
   expect(s.bypass).toBe(".google.com");
 });
 
+async function listen(server: net.Server): Promise<number> {
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return (server.address() as AddressInfo).port;
+}
+
+function splice(client: net.Socket, port: number, host: string, reply: string | Buffer): void {
+  const remote = net.connect(port, host, () => {
+    client.write(reply);
+    remote.pipe(client);
+    client.pipe(remote);
+  });
+}
+
+/** Upstream HTTP proxy that requires u:p. */
+function fakeHttpProxy(): net.Server {
+  return net.createServer((client) => {
+    client.once("data", (head: Buffer) => {
+      const text = head.toString();
+      if (!text.includes(`Proxy-Authorization: Basic ${Buffer.from("u:p").toString("base64")}`)) {
+        client.end("HTTP/1.1 407 Proxy Authentication Required\r\n\r\n");
+        return;
+      }
+      const [, host, port] = /^CONNECT (\S+):(\d+) /.exec(text)!;
+      splice(client, Number(port), host, "HTTP/1.1 200 Connection established\r\n\r\n");
+    });
+  });
+}
+
+/** Upstream SOCKS5 proxy that requires u:p; each client step arrives as one chunk. */
+function fakeSocks5Proxy(): net.Server {
+  return net.createServer((client) => {
+    let step = 0;
+    client.on("data", function onData(chunk: Buffer) {
+      if (step++ === 0) {
+        client.write(Buffer.from([5, 2]));
+      } else if (step === 2) {
+        const ok = chunk.equals(Buffer.from([1, 1, ...Buffer.from("u"), 1, ...Buffer.from("p")]));
+        if (ok) client.write(Buffer.from([1, 0]));
+        else client.end(Buffer.from([1, 1]));
+      } else {
+        client.off("data", onData);
+        splice(client, chunk.readUInt16BE(8), [...chunk.subarray(4, 8)].join("."), Buffer.from([5, 0, 0, 1, 0, 0, 0, 0, 0, 0]));
+      }
+    });
+  });
+}
+
+test("proxy relay gives the browser a credential-free SOCKS5 endpoint", async () => {
+  expect(needsRelay(normalizeProxy("socks5://u:p@host:1080")!)).toBe(true);
+  expect(needsRelay(normalizeProxy("socks5h://host:1080")!)).toBe(true);
+  expect(needsRelay(normalizeProxy("host:8080")!)).toBe(false);
+
+  const echo = net.createServer((socket) => socket.pipe(socket));
+  const echoPort = await listen(echo);
+  const upstreams = [fakeHttpProxy(), fakeSocks5Proxy()];
+  try {
+    for (const [scheme, upstream] of [["http", upstreams[0]], ["socks5", upstreams[1]]] as const) {
+      const port = await listen(upstream);
+      const relay = await startProxyRelay(normalizeProxy(`${scheme}://u:p@127.0.0.1:${port}`)!);
+      const denied = await startProxyRelay(normalizeProxy(`${scheme}://u:wrong@127.0.0.1:${port}`)!);
+      try {
+        expect(relay.server).toMatch(/^socks5:\/\/127\.0\.0\.1:\d+$/);
+        const socket = await openTunnel(normalizeProxy(relay.server), "127.0.0.1", echoPort);
+        socket.write("ping");
+        const [echoed] = (await once(socket, "data")) as [Buffer];
+        expect(echoed.toString()).toBe("ping");
+        socket.destroy();
+        await expect(openTunnel(normalizeProxy(denied.server), "127.0.0.1", echoPort)).rejects.toThrow(
+          "could not reach"
+        );
+      } finally {
+        await relay.close();
+        await denied.close();
+      }
+    }
+  } finally {
+    echo.close();
+    for (const upstream of upstreams) upstream.close();
+  }
+});
+
 interface ZipEntry {
   name: string;
   data: string;
@@ -259,7 +341,7 @@ test("first install resumes a partial download, takes over a dead installer's lo
     const deadPid = spawnSync(process.execPath, ["-e", ""]).pid;
     fs.writeFileSync(`${build.installDir}.lock`, `${deadPid}@${os.hostname()}`);
 
-    const { binaryPath } = await resolveBinary({ manifestPath: build.manifestPath, cacheDir: dir, googleDocsOffline: false });
+    const { binaryPath } = await resolveBinary({ manifestPath: build.manifestPath, cacheDir: dir });
 
     expect(ranges).toEqual([`bytes=${half}-`]);
     expect(binaryPath).toBe(path.join(build.installDir, getExecutableRelativePath(build.platform)));
@@ -278,7 +360,7 @@ test("a second installer waits for the lock holder instead of downloading", asyn
     // Port 9 (discard) refuses connections: any download attempt would fail the test.
     const build = fakeBuild(dir, "http://127.0.0.1:9/build.zip");
     fs.writeFileSync(`${build.installDir}.lock`, `${process.pid}@${os.hostname()}`);
-    const waiting = resolveBinary({ manifestPath: build.manifestPath, cacheDir: dir, googleDocsOffline: false });
+    const waiting = resolveBinary({ manifestPath: build.manifestPath, cacheDir: dir });
     // Real time on purpose: the waiter polls the lock file on the platform clock;
     // this gives it time to start (and to fail by downloading, if it would).
     await Bun.sleep(300);

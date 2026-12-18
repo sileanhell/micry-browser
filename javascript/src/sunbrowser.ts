@@ -13,24 +13,25 @@ import os from "node:os";
 import path from "node:path";
 
 import { SUNBROWSER_DISABLED_FEATURES, playwrightEnabledFeatures, type PlatformKey } from "./config.js";
-import { ensureGoogleDocsOfflineExtension } from "./default-extension.js";
+import { prepareGoogleDocsOffline } from "./default-extension.js";
 import type { ClientHints, LaunchOptions, SunBrowserFingerprint, WebGLGpu } from "./types.js";
 import webglPresets from "./webgl-presets.json" with { type: "json" };
-import { isSocksProxy, normalizeProxy } from "./proxy.js";
+import { needsRelay, normalizeProxy, startProxyRelay } from "./proxy.js";
 
 const CUSTOM_ALPHABET = "hTy1bfRJz4nLPcBCO7WtmNIaGvVeul5Zo8kq32UxrYw_-0gsjp96SDFXQiEMKdHA";
 const STANDARD_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const PROFILE_FILE = ".micrybrowser-profile.json";
 
-const pendingConfigDirs = new Set<string>();
-let configDirExitHandlerInstalled = false;
+const pendingTempDirs = new Set<string>();
+let tempDirExitHandlerInstalled = false;
 
-function registerConfigDir(dir: string): void {
-  pendingConfigDirs.add(dir);
-  if (!configDirExitHandlerInstalled) {
-    configDirExitHandlerInstalled = true;
+/** Track a temporary directory so it is removed at process exit if never cleaned up. */
+export function registerTempDir(dir: string): void {
+  pendingTempDirs.add(dir);
+  if (!tempDirExitHandlerInstalled) {
+    tempDirExitHandlerInstalled = true;
     process.once("exit", () => {
-      for (const pending of pendingConfigDirs) {
+      for (const pending of pendingTempDirs) {
         try {
           fs.rmSync(pending, { recursive: true, force: true });
         } catch {
@@ -39,6 +40,11 @@ function registerConfigDir(dir: string): void {
       }
     });
   }
+}
+
+export async function removeTempDir(dir: string): Promise<void> {
+  pendingTempDirs.delete(dir);
+  await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }).catch(() => {});
 }
 
 export function customBase64Encode(input: string | Buffer): string {
@@ -418,15 +424,6 @@ export async function createSunBrowserPlan(input: PlanInput): Promise<SunBrowser
 
   const fp = resolveFingerprint(options, platform, chromeVersion, userDataDir);
   const proxy = normalizeProxy(options.proxy);
-  const socks = !!proxy && isSocksProxy(proxy);
-  if (socks && !stealth && (proxy.username || proxy.password)) {
-    throw new Error("SOCKS proxy credentials need stealthArgs: SunBrowser receives them with its fingerprint");
-  }
-  // Playwright cannot carry SOCKS credentials, so SOCKS proxies go to SunBrowser
-  // directly (credentials travel as ProxyUser/ProxyPassword below).
-  const proxyArgs = socks
-    ? [`--proxy-server=${proxy.server}`, ...(proxy.bypass ? [`--proxy-bypass-list=${proxy.bypass}`] : [])]
-    : [];
 
   const baseArgs: string[] = [
     "--disable-background-mode",
@@ -436,142 +433,150 @@ export async function createSunBrowserPlan(input: PlanInput): Promise<SunBrowser
     `--enable-features=${playwrightEnabledFeatures()}`,
   ];
 
-  const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "micrybrowser-"));
-  const cleanup = async (): Promise<void> => {
-    pendingConfigDirs.delete(configDir);
-    await fs.promises.rm(configDir, { recursive: true, force: true }).catch(() => {});
-  };
-
-  try {
-    if (stealth) {
-      const extendedParams: Record<string, unknown> = {
-        UserId: fp.userId,
-        Langs: languages.join(","),
-        AcceptLang: buildAcceptLanguage(languages),
-        ScreenSize: `${fp.screen[0]},${fp.screen[1]}`,
-        HardwareConcurrency: fp.hardwareConcurrency,
-        DeviceMemory: fp.deviceMemory,
-        Platform: fp.platform,
-        CanvasMark: fp.canvasMark,
-        WebGLMark: fp.webglMark,
-        AudioFp: fp.audioFp,
-        ClientRectFp: fp.clientRectFp,
-        StartTime: now,
-        ...(timezone ? { TimeZone: timezone } : {}),
-        ...(fp.vendor ? { Vendor: fp.vendor } : {}),
-        ...(fp.webglFp ? { WebGLFP: fp.webglFp } : {}),
-        ...(fp.cookiesFile ? { CookiesFile: fp.cookiesFile } : {}),
-        ...(fp.customIcon ? { CustomIcon: fp.customIcon } : {}),
-        ...(fp.doNotTrack ? { EnableDoNotTrack: true } : {}),
-        ...(fp.disableBackgroundMode ? { DisableBackgroundMode: true } : {}),
-        ...(fp.disableSavePassword ? { DisableSavePassword: true } : {}),
-        ...(proxy?.username ? { ProxyUser: proxy.username } : {}),
-        ...(proxy?.password ? { ProxyPassword: proxy.password } : {}),
-        ...(!fp.webrtc || fp.webrtc === "disabled"
-          ? { DisableWebRTC: true }
-          : {
-              WebRTCAddress: fp.webrtc.address,
-              ...(fp.webrtc.localAddress ? { WebRTCLocalAddress: fp.webrtc.localAddress } : {}),
-              ...(fp.webrtc.allowScanPorts !== undefined ? { AllowScanPorts: fp.webrtc.allowScanPorts } : {}),
-            }),
-        ...(fp.geolocation
-          ? {
-              Geoposition: `${fp.geolocation.latitude},${fp.geolocation.longitude},${fp.geolocation.accuracy ?? 100}`,
-            }
-          : {}),
-        ...(fp.extendedParams ?? {}),
-      };
-  
-      // AdsPower mirrors sunBrowserParams into StaticConfig (except a small set);
-      // SunBrowser reads several fields (DisableWebRTC, WebRTCAddress, ...) from there.
-      const staticExcluded = new Set([
-        "CustomIcon",
-        "WebGLFP",
-        "StaticConfig",
-        "CookiesFile",
-        "DynamicConfig",
-        "Geoposition",
-        "TimeZone",
-      ]);
-      const mirrored: Record<string, unknown> = {};
-      for (const [key, value] of Object.entries(extendedParams)) {
-        if (!staticExcluded.has(key)) mirrored[key] = value;
-      }
-      const staticConfig: Record<string, unknown> = {
-        ...mirrored,
-        Langs: languages.join(","),
-        AcceptLang: buildAcceptLanguage(languages),
-        UserAgentMetadata: fp.clientHints,
-        ...(timezone ? { TimeZone: timezone } : {}),
-        ...(cdpMask || fp.disableJsDebugger ? { DisableJsDebugger: fp.disableJsDebugger ?? true } : {}),
-        ...(fp.automationControlled !== undefined ? { AutomationControlled: fp.automationControlled } : {}),
-        ...(fp.staticConfig ?? {}),
-      };
-  
-      try {
-        const staticPath = path.join(configDir, "static.cfg");
-        const dynamicPath = path.join(configDir, "dynamic.cfg");
-        fs.writeFileSync(staticPath, customBase64Encode(JSON.stringify(staticConfig)), "utf-8");
-        fs.writeFileSync(
-          dynamicPath,
-          customBase64Encode(JSON.stringify(timezone ? { TimeZone: timezone } : {})),
-          "utf-8"
-        );
-        extendedParams.StaticConfig = staticPath;
-        extendedParams.DynamicConfig = dynamicPath;
-  
-        if (!fp.webglFp && fp.webgl) {
-          const webglPath = path.join(configDir, "webgl.json");
-          fs.writeFileSync(webglPath, JSON.stringify(buildWebglConfig(platform, fp.webgl)), "utf-8");
-          extendedParams.WebGLFP = webglPath;
-        }
-        const ua = options.userAgent ?? buildUserAgent(platform, chromeVersion);
-        baseArgs.push(
-          `--user-agent=${ua}`,
-          `--lang=${locale}`,
-          `--window-size=${fp.screen[0]},${fp.screen[1]}`,
-          `--protected-userid=${fp.userId}`,
-          `--protected-screensize=${fp.screen[0]},${fp.screen[1]}`,
-          `--protected-platform=${fp.platform}`,
-          `--protected-hardwareconcurrency=${fp.hardwareConcurrency}`,
-          `--protected-devicememory=${fp.deviceMemory}`,
-          `--protected-canvasmark=${fp.canvasMark}`,
-          `--protected-webglmark=${fp.webglMark}`,
-          `--protected-audiofp=${fp.audioFp}`,
-          `--protected-clientrectfp=${fp.clientRectFp}`,
-          ...(fp.vendor ? [`--protected-vendor=${fp.vendor}`] : []),
-          `--extended-parameters=${customBase64Encode(JSON.stringify(extendedParams))}`
-        );
-        if (!headless || platform.startsWith("windows")) {
-          baseArgs.push("--ignore-gpu-blocklist");
-        }
-      } catch (err) {
-        await fs.promises.rm(configDir, { recursive: true, force: true }).catch(() => {});
-        throw err;
-      }
-    }
-
-    const extensions = [...fp.extensions];
-    if (options.googleDocsOffline !== false) {
-      extensions.unshift(
-        await ensureGoogleDocsOfflineExtension({
-          cacheDir: options.cacheDir,
-          chromeVersion,
-        })
-      );
-    }
-    fp.extensions = extensions;
-    if (extensions.length) {
-      const ext = extensions.map((p) => path.resolve(p)).join(",");
-      baseArgs.push(`--load-extension=${ext}`, `--disable-extensions-except=${ext}`);
-    }
-    registerConfigDir(configDir);
-  } catch (err) {
-    pendingConfigDirs.delete(configDir);
-    await fs.promises.rm(configDir, { recursive: true, force: true }).catch(() => {});
-    throw err;
+  // Google Docs Offline is part of the default profile; it is skipped with a
+  // warning when the Chrome Web Store is unreachable.
+  const extensions = [...fp.extensions];
+  if (options.googleDocsOffline !== false) {
+    const googleDocs = await prepareGoogleDocsOffline({ cacheDir: options.cacheDir, chromeVersion });
+    if (googleDocs) extensions.unshift(googleDocs);
+  }
+  fp.extensions = extensions;
+  if (extensions.length) {
+    const ext = extensions.map((p) => path.resolve(p)).join(",");
+    baseArgs.push(`--load-extension=${ext}`, `--disable-extensions-except=${ext}`);
   }
 
+  let cleanup = async (): Promise<void> => {};
+  if (stealth) {
+    const extendedParams: Record<string, unknown> = {
+      UserId: fp.userId,
+      Langs: languages.join(","),
+      AcceptLang: buildAcceptLanguage(languages),
+      ScreenSize: `${fp.screen[0]},${fp.screen[1]}`,
+      HardwareConcurrency: fp.hardwareConcurrency,
+      DeviceMemory: fp.deviceMemory,
+      Platform: fp.platform,
+      CanvasMark: fp.canvasMark,
+      WebGLMark: fp.webglMark,
+      AudioFp: fp.audioFp,
+      ClientRectFp: fp.clientRectFp,
+      StartTime: now,
+      ...(timezone ? { TimeZone: timezone } : {}),
+      ...(fp.vendor ? { Vendor: fp.vendor } : {}),
+      ...(fp.webglFp ? { WebGLFP: fp.webglFp } : {}),
+      ...(fp.cookiesFile ? { CookiesFile: fp.cookiesFile } : {}),
+      ...(fp.customIcon ? { CustomIcon: fp.customIcon } : {}),
+      ...(fp.doNotTrack ? { EnableDoNotTrack: true } : {}),
+      ...(fp.disableBackgroundMode ? { DisableBackgroundMode: true } : {}),
+      ...(fp.disableSavePassword ? { DisableSavePassword: true } : {}),
+      ...(!fp.webrtc || fp.webrtc === "disabled"
+        ? { DisableWebRTC: true }
+        : {
+            WebRTCAddress: fp.webrtc.address,
+            ...(fp.webrtc.localAddress ? { WebRTCLocalAddress: fp.webrtc.localAddress } : {}),
+            ...(fp.webrtc.allowScanPorts !== undefined ? { AllowScanPorts: fp.webrtc.allowScanPorts } : {}),
+          }),
+      ...(fp.geolocation
+        ? {
+            Geoposition: `${fp.geolocation.latitude},${fp.geolocation.longitude},${fp.geolocation.accuracy ?? 100}`,
+          }
+        : {}),
+      ...(fp.extendedParams ?? {}),
+    };
+
+    // AdsPower mirrors sunBrowserParams into StaticConfig (except a small set);
+    // SunBrowser reads several fields (DisableWebRTC, WebRTCAddress, ...) from there.
+    const staticExcluded = new Set([
+      "CustomIcon",
+      "WebGLFP",
+      "StaticConfig",
+      "CookiesFile",
+      "DynamicConfig",
+      "Geoposition",
+      "TimeZone",
+    ]);
+    const mirrored: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(extendedParams)) {
+      if (!staticExcluded.has(key)) mirrored[key] = value;
+    }
+    const staticConfig: Record<string, unknown> = {
+      ...mirrored,
+      Langs: languages.join(","),
+      AcceptLang: buildAcceptLanguage(languages),
+      UserAgentMetadata: fp.clientHints,
+      ...(timezone ? { TimeZone: timezone } : {}),
+      ...(cdpMask || fp.disableJsDebugger ? { DisableJsDebugger: fp.disableJsDebugger ?? true } : {}),
+      ...(fp.automationControlled !== undefined ? { AutomationControlled: fp.automationControlled } : {}),
+      ...(fp.staticConfig ?? {}),
+    };
+
+    const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "micrybrowser-"));
+    registerTempDir(configDir);
+    cleanup = () => removeTempDir(configDir);
+    try {
+      const staticPath = path.join(configDir, "static.cfg");
+      const dynamicPath = path.join(configDir, "dynamic.cfg");
+      fs.writeFileSync(staticPath, customBase64Encode(JSON.stringify(staticConfig)), "utf-8");
+      fs.writeFileSync(
+        dynamicPath,
+        customBase64Encode(JSON.stringify(timezone ? { TimeZone: timezone } : {})),
+        "utf-8"
+      );
+      extendedParams.StaticConfig = staticPath;
+      extendedParams.DynamicConfig = dynamicPath;
+
+      if (!fp.webglFp && fp.webgl) {
+        const webglPath = path.join(configDir, "webgl.json");
+        fs.writeFileSync(webglPath, JSON.stringify(buildWebglConfig(platform, fp.webgl)), "utf-8");
+        extendedParams.WebGLFP = webglPath;
+      }
+    } catch (err) {
+      await cleanup();
+      throw err;
+    }
+    const ua = options.userAgent ?? buildUserAgent(platform, chromeVersion);
+    baseArgs.push(
+      `--user-agent=${ua}`,
+      `--lang=${locale}`,
+      `--window-size=${fp.screen[0]},${fp.screen[1]}`,
+      `--protected-userid=${fp.userId}`,
+      `--protected-screensize=${fp.screen[0]},${fp.screen[1]}`,
+      `--protected-platform=${fp.platform}`,
+      `--protected-hardwareconcurrency=${fp.hardwareConcurrency}`,
+      `--protected-devicememory=${fp.deviceMemory}`,
+      `--protected-canvasmark=${fp.canvasMark}`,
+      `--protected-webglmark=${fp.webglMark}`,
+      `--protected-audiofp=${fp.audioFp}`,
+      `--protected-clientrectfp=${fp.clientRectFp}`,
+      ...(fp.vendor ? [`--protected-vendor=${fp.vendor}`] : []),
+      `--extended-parameters=${customBase64Encode(JSON.stringify(extendedParams))}`
+    );
+    if (!headless || platform.startsWith("windows")) {
+      baseArgs.push("--ignore-gpu-blocklist");
+    }
+  }
+
+  const proxyArgs: string[] = [];
+  if (proxy) {
+    let server = proxy.server;
+    // Chromium gets ip:port without credentials; a local relay authenticates upstream.
+    if (needsRelay(proxy)) {
+      const relay = await startProxyRelay(proxy).catch(async (err: unknown) => {
+        await cleanup();
+        throw err;
+      });
+      const removeConfig = cleanup;
+      cleanup = async () => {
+        try {
+          await relay.close();
+        } finally {
+          await removeConfig();
+        }
+      };
+      server = relay.server;
+    }
+    proxyArgs.push(`--proxy-server=${server}`, ...(proxy.bypass ? [`--proxy-bypass-list=${proxy.bypass}`] : []));
+  }
   const args = mergeArgs(baseArgs, [...proxyArgs, ...(options.args ?? [])]);
 
   const env: Record<string, string | undefined> = {

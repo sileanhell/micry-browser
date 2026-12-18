@@ -11,16 +11,15 @@ import type {
   Page,
 } from "playwright-core";
 import { EventEmitter } from "node:events";
-import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 import { ignoreDefaultArgs } from "./config.js";
 import { resolveBinary } from "./download.js";
 import { resolveGeoip } from "./geoip.js";
-import { isSocksProxy, normalizeProxy, proxyToPlaywright } from "./proxy.js";
-import { createSunBrowserPlan, resolveLanguages } from "./sunbrowser.js";
+import { createSunBrowserPlan, registerTempDir, removeTempDir, resolveLanguages } from "./sunbrowser.js";
 import type {
   LaunchContextOptions,
   LaunchOptions,
@@ -86,13 +85,11 @@ async function buildLaunchPlan(
     manifestUrl: resolvedOptions.manifestUrl,
     manifestPath: resolvedOptions.manifestPath,
     cacheDir: resolvedOptions.cacheDir,
-    googleDocsOffline: resolvedOptions.googleDocsOffline,
   });
   const chromeVersion =
     resolved.entry?.chrome_version ??
     (resolved.entry?.kernel ? `${resolved.entry.kernel}.0.0.0` : "158.0.0.0");
 
-  const normalizedProxy = normalizeProxy(resolvedOptions.proxy);
   const {
     env: userEnv,
     args: userArgs,
@@ -108,8 +105,6 @@ async function buildLaunchPlan(
     userDataDir,
   });
 
-  // SOCKS proxies are passed to SunBrowser by the plan (see createSunBrowserPlan).
-  const pwProxy = isSocksProxy(normalizedProxy) ? undefined : proxyToPlaywright(normalizedProxy);
   const env = {
     ...plan.env,
     ...(userEnv as Record<string, string | undefined> | undefined),
@@ -127,7 +122,6 @@ async function buildLaunchPlan(
     // user namespaces make it fail). Override with launchOptions.chromiumSandbox.
     chromiumSandbox: process.platform !== "linux",
     env,
-    ...(pwProxy ? { proxy: pwProxy } : {}),
     ...restLaunchOptions,
   } as PlaywrightLaunchOptions;
 
@@ -143,37 +137,35 @@ async function buildLaunchPlan(
  */
 class PersistentExtensionBrowser extends EventEmitter {
   private readonly launchOptions: PlaywrightLaunchOptions;
+  private readonly spareOptions: BrowserContextOptions;
   private readonly cleanupPlan: () => Promise<void>;
   private readonly versionString: string;
   private readonly contextsList: BrowserContext[] = [];
   private readonly profileDirs = new Set<string>();
   private readonly activeBrowsers = new Set<Browser>();
-  private defaultContext: BrowserContext | null = null;
-  private defaultUsed = false;
+  private readonly closingBrowsers = new WeakSet<Browser>();
+  /** Launched with the browser; handed out by the first newContext() with the same options. */
+  private spareContext: BrowserContext | null = null;
   private closed = false;
 
-  private constructor(launchOptions: PlaywrightLaunchOptions, cleanupPlan: () => Promise<void>, versionString: string) {
+  private constructor(
+    launchOptions: PlaywrightLaunchOptions,
+    spareOptions: BrowserContextOptions,
+    cleanupPlan: () => Promise<void>,
+    versionString: string
+  ) {
     super();
     this.launchOptions = launchOptions;
+    this.spareOptions = spareOptions;
     this.cleanupPlan = cleanupPlan;
     this.versionString = versionString;
   }
 
-  static async create(plan: LaunchPlan): Promise<PersistentExtensionBrowser> {
-    const instance = new PersistentExtensionBrowser(plan.launchOptions, plan.cleanup, plan.chromeVersion);
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "micrybrowser-profile-"));
-    try {
-      const context = await chromium.launchPersistentContext(dir, {
-        ...plan.launchOptions,
-        viewport: null,
-      } as Parameters<typeof chromium.launchPersistentContext>[1]);
-      instance.defaultContext = context;
-      instance.trackContext(context, dir);
-      return instance;
-    } catch (err) {
-      await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
-      throw err;
-    }
+  static async create(plan: LaunchPlan, contextOptions?: BrowserContextOptions): Promise<PersistentExtensionBrowser> {
+    const spareOptions = contextOptions?.viewport === undefined ? { ...contextOptions, viewport: null } : contextOptions;
+    const instance = new PersistentExtensionBrowser(plan.launchOptions, spareOptions, plan.cleanup, plan.chromeVersion);
+    instance.spareContext = await instance.launchContext(spareOptions);
+    return instance;
   }
 
   private trackContext(context: BrowserContext, dir: string): void {
@@ -183,25 +175,30 @@ class PersistentExtensionBrowser extends EventEmitter {
       this.activeBrowsers.add(underlying);
       underlying.on("disconnected", () => {
         this.activeBrowsers.delete(underlying);
-        if (!this.closed && this.activeBrowsers.size === 0) this.emit("disconnected");
+        // Closing a context ends its process; only an unexpected exit of the last one disconnects.
+        if (!this.closed && !this.closingBrowsers.has(underlying) && this.activeBrowsers.size === 0) {
+          this.emit("disconnected");
+        }
       });
     }
     const origClose = context.close.bind(context);
     context.close = (async (...args: Parameters<typeof origClose>) => {
+      if (underlying) this.closingBrowsers.add(underlying);
       try {
         await origClose(...args);
       } finally {
-        await fsp.rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }).catch(() => {});
+        await removeTempDir(dir);
         this.profileDirs.delete(dir);
         const index = this.contextsList.indexOf(context);
         if (index >= 0) this.contextsList.splice(index, 1);
-        if (this.defaultContext === context) this.defaultContext = null;
+        if (this.spareContext === context) this.spareContext = null;
       }
     }) as typeof context.close;
   }
 
-  private async launchContextWithOptions(options: BrowserContextOptions): Promise<BrowserContext> {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "micrybrowser-profile-"));
+  private async launchContext(options: BrowserContextOptions): Promise<BrowserContext> {
+    const dir = await fsp.mkdtemp(path.join(os.tmpdir(), "micrybrowser-profile-"));
+    registerTempDir(dir);
     try {
       const context = await chromium.launchPersistentContext(dir, {
         ...this.launchOptions,
@@ -210,41 +207,43 @@ class PersistentExtensionBrowser extends EventEmitter {
       this.trackContext(context, dir);
       return context;
     } catch (err) {
-      await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+      await removeTempDir(dir);
       throw err;
     }
   }
 
-  private normalizeContextOptions(options?: BrowserContextOptions): BrowserContextOptions {
-    const normalized = { ...(options ?? {}) } as BrowserContextOptions & { viewport?: unknown };
-    if (normalized.viewport === undefined) normalized.viewport = null;
-    return normalized;
-  }
-
   async newContext(options?: BrowserContextOptions): Promise<BrowserContext> {
     if (this.closed) throw new Error("Browser is closed");
-    const normalized = this.normalizeContextOptions(options);
-    const isDefaultOnly = Object.keys(normalized).every((key) => key === "viewport" && normalized.viewport === null);
-    if (!this.defaultUsed) {
-      this.defaultUsed = true;
-      if (isDefaultOnly && this.defaultContext) {
-        this.contextsList.push(this.defaultContext);
-        return this.defaultContext;
-      }
-      if (this.defaultContext) {
-        const unused = this.defaultContext;
-        this.defaultContext = null;
-        await unused.close().catch(() => {});
-      }
+    const normalized = options?.viewport === undefined ? { ...options, viewport: null } : options;
+    const spare = this.spareContext;
+    this.spareContext = null;
+    if (spare && isDeepStrictEqual(normalized, this.spareOptions)) {
+      this.contextsList.push(spare);
+      return spare;
     }
-    const context = await this.launchContextWithOptions(normalized);
+    let context: BrowserContext;
+    try {
+      context = await this.launchContext(normalized);
+    } catch (err) {
+      this.spareContext = spare;
+      throw err;
+    }
     this.contextsList.push(context);
+    // Closed only now, so the browser never runs without a process in between.
+    await spare?.close().catch(() => {});
     return context;
   }
 
   async newPage(options?: BrowserContextOptions): Promise<Page> {
     const context = await this.newContext(options);
-    return context.newPage();
+    // A persistent context opens with one blank tab: reuse it instead of leaving it behind.
+    const pages = context.pages();
+    const page = pages.length === 1 && pages[0].url() === "about:blank" ? pages[0] : await context.newPage();
+    // Like Browser.newPage(), the page owns its context.
+    page.once("close", () => {
+      context.close().catch(() => {});
+    });
+    return page;
   }
 
   contexts(): BrowserContext[] {
@@ -260,10 +259,12 @@ class PersistentExtensionBrowser extends EventEmitter {
   }
 
   getActiveBrowser(): Browser | undefined {
-    return this.contextsList[0]?.browser() ?? this.defaultContext?.browser() ?? [...this.activeBrowsers][0];
+    return this.contextsList[0]?.browser() ?? this.spareContext?.browser() ?? [...this.activeBrowsers][0];
   }
 
   waitForEvent(event: string | symbol, options?: { timeout?: number }): Promise<unknown> {
+    // Playwright's default; 0 disables the timeout.
+    const timeout = options?.timeout ?? 30_000;
     // Node 20 has no Promise.withResolvers; the executor form keeps it typed.
     return new Promise((resolve, reject) => {
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -276,11 +277,11 @@ class PersistentExtensionBrowser extends EventEmitter {
         clearTimeout(timer);
       };
       this.once(event, onEvent);
-      if (options?.timeout) {
+      if (timeout > 0) {
         timer = setTimeout(() => {
           cleanup();
-          reject(new Error(`Timeout ${options.timeout}ms exceeded while waiting for event "${String(event)}"`));
-        }, options.timeout);
+          reject(new Error(`Timeout ${timeout}ms exceeded while waiting for event "${String(event)}"`));
+        }, timeout);
       }
     });
   }
@@ -288,10 +289,9 @@ class PersistentExtensionBrowser extends EventEmitter {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
-    const contexts = new Set<BrowserContext>(this.contextsList);
-    if (this.defaultContext) contexts.add(this.defaultContext);
+    const contexts = [...this.contextsList, ...(this.spareContext ? [this.spareContext] : [])];
     this.contextsList.length = 0;
-    this.defaultContext = null;
+    this.spareContext = null;
     for (const context of contexts) {
       try {
         await context.close();
@@ -307,9 +307,7 @@ class PersistentExtensionBrowser extends EventEmitter {
       }
     }
     this.activeBrowsers.clear();
-    for (const dir of [...this.profileDirs]) {
-      await fsp.rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }).catch(() => {});
-    }
+    for (const dir of [...this.profileDirs]) await removeTempDir(dir);
     this.profileDirs.clear();
     await this.cleanupPlan();
     this.emit("disconnected");
@@ -337,11 +335,16 @@ export async function buildLaunchOptions(options: LaunchOptions = {}): Promise<P
 }
 
 export async function launch(options: LaunchOptions = {}): Promise<Browser> {
+  return launchBrowser(options);
+}
+
+/** `contextOptions`: options of the first context, prelaunched when extensions are loaded. */
+async function launchBrowser(options: LaunchOptions, contextOptions?: BrowserContextOptions): Promise<Browser> {
   const plan = await buildLaunchPlan(options);
   if (plan.extensions.length > 0) {
     let instance: PersistentExtensionBrowser;
     try {
-      instance = await PersistentExtensionBrowser.create(plan);
+      instance = await PersistentExtensionBrowser.create(plan, contextOptions);
     } catch (err) {
       await plan.cleanup();
       throw err;
@@ -386,15 +389,19 @@ export async function launchContext(options: LaunchContextOptions = {}): Promise
       }
     : options;
 
-  const browser = await launch({
-    ...resolved,
-    geoip: false,
-    humanize: false,
-  });
+  const contextOptions = buildContextOptions(resolved);
+  const browser = await launchBrowser(
+    {
+      ...resolved,
+      geoip: false,
+      humanize: false,
+    },
+    contextOptions
+  );
 
   let context: BrowserContext;
   try {
-    context = await browser.newContext(buildContextOptions(resolved));
+    context = await browser.newContext(contextOptions);
   } catch (err) {
     await browser.close();
     throw err;

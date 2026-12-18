@@ -15,8 +15,8 @@ from typing import Any
 
 from ._webgl_presets import WEBGL_PRESETS
 from .config import SUNBROWSER_DISABLED_FEATURES, playwright_enabled_features
-from .default_extension import ensure_google_docs_offline
-from .proxy import is_socks_proxy, normalize_proxy
+from .default_extension import prepare_google_docs_offline
+from .proxy import ProxyRelay, needs_relay, normalize_proxy
 
 _CUSTOM_ALPHABET = "hTy1bfRJz4nLPcBCO7WtmNIaGvVeul5Zo8kq32UxrYw_-0gsjp96SDFXQiEMKdHA"
 _STANDARD_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
@@ -420,15 +420,6 @@ def create_sunbrowser_plan(
         extensions=extension_paths,
     )
     normalized_proxy = normalize_proxy(proxy)
-    # Playwright cannot carry SOCKS credentials, so SOCKS proxies go to SunBrowser
-    # directly (credentials travel as ProxyUser/ProxyPassword below).
-    proxy_args: list[str] = []
-    if normalized_proxy and is_socks_proxy(normalized_proxy):
-        if not stealth_args and (normalized_proxy.get("username") or normalized_proxy.get("password")):
-            raise ValueError("SOCKS proxy credentials need stealth_args: SunBrowser receives them with its fingerprint")
-        proxy_args.append(f"--proxy-server={normalized_proxy['server']}")
-        if normalized_proxy.get("bypass"):
-            proxy_args.append(f"--proxy-bypass-list={normalized_proxy['bypass']}")
     base_args = [
         "--disable-background-mode",
         "--protected-disable-safe-open",
@@ -436,78 +427,88 @@ def create_sunbrowser_plan(
         f"--disable-features={SUNBROWSER_DISABLED_FEATURES}",
         f"--enable-features={playwright_enabled_features()}",
     ]
-    config_dir = tempfile.mkdtemp(prefix="micrybrowser-")
-    cleanup = lambda: shutil.rmtree(config_dir, ignore_errors=True)  # noqa: E731
+    # Google Docs Offline is part of the default profile; it is skipped with a
+    # warning when the Chrome Web Store is unreachable.
+    extensions = list(fp["extensions"])
+    if google_docs_offline:
+        google_docs = prepare_google_docs_offline(chrome_version, cache_dir)
+        if google_docs:
+            extensions.insert(0, google_docs)
+    fp["extensions"] = extensions
+    if extensions:
+        ext_value = ",".join(str(Path(p).resolve()) for p in extensions)
+        base_args.extend([f"--load-extension={ext_value}", f"--disable-extensions-except={ext_value}"])
 
-    try:
-        if stealth_args:
-            extended: dict[str, Any] = {
-                "UserId": fp["user_id"],
-                "Langs": ",".join(langs),
-                "AcceptLang": build_accept_language(langs),
-                "ScreenSize": f"{fp['screen'][0]},{fp['screen'][1]}",
-                "HardwareConcurrency": fp["hardware_concurrency"],
-                "DeviceMemory": fp["device_memory"],
-                "Platform": fp["platform"],
-                "CanvasMark": fp["canvas_mark"],
-                "WebGLMark": fp["webgl_mark"],
-                "AudioFp": fp["audio_fp"],
-                "ClientRectFp": fp["client_rect_fp"],
-                "StartTime": now,
-                **({"TimeZone": timezone} if timezone else {}),
-                **({"Vendor": fp["vendor"]} if fp["vendor"] else {}),
-                **({"WebGLFP": fp["webgl_fp"]} if fp["webgl_fp"] else {}),
-                **({"CookiesFile": fp["cookies_file"]} if fp["cookies_file"] else {}),
-                **({"CustomIcon": fp["custom_icon"]} if fp["custom_icon"] else {}),
-                **({"EnableDoNotTrack": True} if fp["do_not_track"] else {}),
-                **({"DisableBackgroundMode": True} if fp["disable_background_mode"] else {}),
-                **({"DisableSavePassword": True} if fp["disable_save_password"] else {}),
-                **({"ProxyUser": normalized_proxy["username"]} if normalized_proxy and normalized_proxy.get("username") else {}),
-                **({"ProxyPassword": normalized_proxy["password"]} if normalized_proxy and normalized_proxy.get("password") else {}),
-            }
-            if not fp["webrtc"] or fp["webrtc"] == "disabled":
-                extended["DisableWebRTC"] = True
-            elif isinstance(fp["webrtc"], dict):
-                extended["WebRTCAddress"] = fp["webrtc"].get("address", "")
-                if fp["webrtc"].get("local_address"):
-                    extended["WebRTCLocalAddress"] = fp["webrtc"]["local_address"]
-                if "allow_scan_ports" in fp["webrtc"]:
-                    extended["AllowScanPorts"] = fp["webrtc"]["allow_scan_ports"]
-            if fp["geolocation"]:
-                geo = fp["geolocation"]
-                extended["Geoposition"] = f"{geo['latitude']},{geo['longitude']},{geo.get('accuracy', 100)}"
-            extended.update(fp["extended_params"])
-    
-            # AdsPower mirrors sunBrowserParams into StaticConfig (except a small set);
-            # SunBrowser reads several fields (DisableWebRTC, WebRTCAddress, ...) from there.
-            static_excluded = {
-                "CustomIcon",
-                "WebGLFP",
-                "StaticConfig",
-                "CookiesFile",
-                "DynamicConfig",
-                "Geoposition",
-                "TimeZone",
-            }
-            static_config: dict[str, Any] = {
-                **{k: v for k, v in extended.items() if k not in static_excluded},
-                "Langs": ",".join(langs),
-                "AcceptLang": build_accept_language(langs),
-                "UserAgentMetadata": fp["client_hints"],
-                **({"TimeZone": timezone} if timezone else {}),
-                **(
-                    {"DisableJsDebugger": fp["disable_js_debugger"] if fp["disable_js_debugger"] is not None else True}
-                    if (cdp_mask or fp["disable_js_debugger"])
-                    else {}
-                ),
-                **(
-                    {"AutomationControlled": fp["automation_controlled"]}
-                    if fp["automation_controlled"] is not None
-                    else {}
-                ),
-                **fp["static_config"],
-            }
-    
+    cleanup: Any = lambda: None  # noqa: E731
+    if stealth_args:
+        extended: dict[str, Any] = {
+            "UserId": fp["user_id"],
+            "Langs": ",".join(langs),
+            "AcceptLang": build_accept_language(langs),
+            "ScreenSize": f"{fp['screen'][0]},{fp['screen'][1]}",
+            "HardwareConcurrency": fp["hardware_concurrency"],
+            "DeviceMemory": fp["device_memory"],
+            "Platform": fp["platform"],
+            "CanvasMark": fp["canvas_mark"],
+            "WebGLMark": fp["webgl_mark"],
+            "AudioFp": fp["audio_fp"],
+            "ClientRectFp": fp["client_rect_fp"],
+            "StartTime": now,
+            **({"TimeZone": timezone} if timezone else {}),
+            **({"Vendor": fp["vendor"]} if fp["vendor"] else {}),
+            **({"WebGLFP": fp["webgl_fp"]} if fp["webgl_fp"] else {}),
+            **({"CookiesFile": fp["cookies_file"]} if fp["cookies_file"] else {}),
+            **({"CustomIcon": fp["custom_icon"]} if fp["custom_icon"] else {}),
+            **({"EnableDoNotTrack": True} if fp["do_not_track"] else {}),
+            **({"DisableBackgroundMode": True} if fp["disable_background_mode"] else {}),
+            **({"DisableSavePassword": True} if fp["disable_save_password"] else {}),
+        }
+        if not fp["webrtc"] or fp["webrtc"] == "disabled":
+            extended["DisableWebRTC"] = True
+        elif isinstance(fp["webrtc"], dict):
+            extended["WebRTCAddress"] = fp["webrtc"].get("address", "")
+            if fp["webrtc"].get("local_address"):
+                extended["WebRTCLocalAddress"] = fp["webrtc"]["local_address"]
+            if "allow_scan_ports" in fp["webrtc"]:
+                extended["AllowScanPorts"] = fp["webrtc"]["allow_scan_ports"]
+        if fp["geolocation"]:
+            geo = fp["geolocation"]
+            extended["Geoposition"] = f"{geo['latitude']},{geo['longitude']},{geo.get('accuracy', 100)}"
+        extended.update(fp["extended_params"])
+
+        # AdsPower mirrors sunBrowserParams into StaticConfig (except a small set);
+        # SunBrowser reads several fields (DisableWebRTC, WebRTCAddress, ...) from there.
+        static_excluded = {
+            "CustomIcon",
+            "WebGLFP",
+            "StaticConfig",
+            "CookiesFile",
+            "DynamicConfig",
+            "Geoposition",
+            "TimeZone",
+        }
+        static_config: dict[str, Any] = {
+            **{k: v for k, v in extended.items() if k not in static_excluded},
+            "Langs": ",".join(langs),
+            "AcceptLang": build_accept_language(langs),
+            "UserAgentMetadata": fp["client_hints"],
+            **({"TimeZone": timezone} if timezone else {}),
+            **(
+                {"DisableJsDebugger": fp["disable_js_debugger"] if fp["disable_js_debugger"] is not None else True}
+                if (cdp_mask or fp["disable_js_debugger"])
+                else {}
+            ),
+            **(
+                {"AutomationControlled": fp["automation_controlled"]}
+                if fp["automation_controlled"] is not None
+                else {}
+            ),
+            **fp["static_config"],
+        }
+
+        config_dir = tempfile.mkdtemp(prefix="micrybrowser-")
+        cleanup = lambda: shutil.rmtree(config_dir, ignore_errors=True)  # noqa: E731
+        try:
             static_path = Path(config_dir) / "static.cfg"
             dynamic_path = Path(config_dir) / "dynamic.cfg"
             static_path.write_text(custom_base64_encode(json.dumps(static_config)), encoding="utf-8")
@@ -521,46 +522,55 @@ def create_sunbrowser_plan(
                 webgl_path = Path(config_dir) / "webgl.json"
                 webgl_path.write_text(json.dumps(build_webgl_config(platform_key, fp["webgl"])), encoding="utf-8")
                 extended["WebGLFP"] = str(webgl_path)
-    
-            ua = user_agent or build_user_agent(platform_key, chrome_version)
-            base_args.extend(
-                [
-                    f"--user-agent={ua}",
-                    f"--lang={locale_value}",
-                    f"--window-size={fp['screen'][0]},{fp['screen'][1]}",
-                    f"--protected-userid={fp['user_id']}",
-                    f"--protected-screensize={fp['screen'][0]},{fp['screen'][1]}",
-                    f"--protected-platform={fp['platform']}",
-                    f"--protected-hardwareconcurrency={fp['hardware_concurrency']}",
-                    f"--protected-devicememory={fp['device_memory']}",
-                    f"--protected-canvasmark={fp['canvas_mark']}",
-                    f"--protected-webglmark={fp['webgl_mark']}",
-                    f"--protected-audiofp={fp['audio_fp']}",
-                    f"--protected-clientrectfp={fp['client_rect_fp']}",
-                ]
-            )
-            if fp["vendor"]:
-                base_args.append(f"--protected-vendor={fp['vendor']}")
-            base_args.append(f"--extended-parameters={custom_base64_encode(json.dumps(extended))}")
-            if not headless or platform_key.startswith("windows"):
-                base_args.append("--ignore-gpu-blocklist")
-
-        extensions = list(fp["extensions"])
-        if google_docs_offline:
-            extensions.insert(
-                0,
-                ensure_google_docs_offline(cache_dir=cache_dir, chrome_version=chrome_version),
-            )
-        fp["extensions"] = extensions
-        if extensions:
-            ext_value = ",".join(str(Path(p).resolve()) for p in extensions)
-            base_args.extend([f"--load-extension={ext_value}", f"--disable-extensions-except={ext_value}"])
-        elif not stealth_args:
+        except BaseException:
             cleanup()
-    except BaseException:
-        cleanup()
-        raise
+            raise
 
+        ua = user_agent or build_user_agent(platform_key, chrome_version)
+        base_args.extend(
+            [
+                f"--user-agent={ua}",
+                f"--lang={locale_value}",
+                f"--window-size={fp['screen'][0]},{fp['screen'][1]}",
+                f"--protected-userid={fp['user_id']}",
+                f"--protected-screensize={fp['screen'][0]},{fp['screen'][1]}",
+                f"--protected-platform={fp['platform']}",
+                f"--protected-hardwareconcurrency={fp['hardware_concurrency']}",
+                f"--protected-devicememory={fp['device_memory']}",
+                f"--protected-canvasmark={fp['canvas_mark']}",
+                f"--protected-webglmark={fp['webgl_mark']}",
+                f"--protected-audiofp={fp['audio_fp']}",
+                f"--protected-clientrectfp={fp['client_rect_fp']}",
+            ]
+        )
+        if fp["vendor"]:
+            base_args.append(f"--protected-vendor={fp['vendor']}")
+        base_args.append(f"--extended-parameters={custom_base64_encode(json.dumps(extended))}")
+        if not headless or platform_key.startswith("windows"):
+            base_args.append("--ignore-gpu-blocklist")
+
+    proxy_args: list[str] = []
+    if normalized_proxy:
+        server = normalized_proxy["server"]
+        # Chromium gets ip:port without credentials; a local relay authenticates upstream.
+        if needs_relay(normalized_proxy):
+            try:
+                relay = ProxyRelay(normalized_proxy)
+            except BaseException:
+                cleanup()
+                raise
+            remove_config = cleanup
+
+            def cleanup() -> None:
+                try:
+                    relay.close()
+                finally:
+                    remove_config()
+
+            server = relay.server
+        proxy_args.append(f"--proxy-server={server}")
+        if normalized_proxy.get("bypass"):
+            proxy_args.append(f"--proxy-bypass-list={normalized_proxy['bypass']}")
     final_args = merge_args(base_args, proxy_args + list(args or []))
     env = dict(os.environ)
     if cdp_mask:

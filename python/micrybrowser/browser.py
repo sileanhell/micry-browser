@@ -15,7 +15,6 @@ from ._driver_patch import acquire_sync_playwright, driver_preload, release_sync
 from .config import ignore_default_args
 from .download import resolve_binary
 from .geoip import resolve_geoip_async, resolve_geoip_sync
-from .proxy import is_socks_proxy, normalize_proxy
 from .sunbrowser import create_sunbrowser_plan
 from .human.config import HumanPreset, resolve_config
 from .human.patch import (
@@ -133,7 +132,6 @@ def _plan_to_playwright_options(
     options: dict[str, Any],
     extra_launch_kwargs: dict[str, Any],
 ) -> dict[str, Any]:
-    normalized = normalize_proxy(options["proxy"])
     extra = dict(extra_launch_kwargs)
     # Merged rather than replaced: dropping ours would bring back --enable-automation
     # or lose the cdp_mask/TZ variables.
@@ -152,9 +150,6 @@ def _plan_to_playwright_options(
         "chromium_sandbox": sys.platform != "linux",
         "env": {**plan["env"], **(user_env or {})},
     }
-    # SOCKS proxies are passed to SunBrowser by the plan (see create_sunbrowser_plan).
-    if normalized and not is_socks_proxy(normalized):
-        launch_options["proxy"] = normalized
     launch_options.update(extra)
     return launch_options
 
@@ -172,7 +167,6 @@ def _prepare(
         manifest_url=options["manifest_url"],
         manifest_path=options["manifest_path"],
         cache_dir=options["cache_dir"],
-        google_docs_offline=options["google_docs_offline"],
     )
     chrome_version = (
         (entry or {}).get("chrome_version")
@@ -226,12 +220,12 @@ def _normalize_new_context_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
     return opts
 
 
-def _is_default_context_kwargs(opts: dict[str, Any]) -> bool:
-    return all(key == "no_viewport" and value is True for key, value in opts.items())
-
-
 class _PersistentBrowserSync:
-    """Browser facade over temporary persistent contexts (extensions need them)."""
+    """Browser facade over temporary persistent contexts (extensions need them).
+
+    Each context is its own browser process. The spare context, launched with
+    the browser, is handed out by the first ``new_context()`` with its options.
+    """
 
     def __init__(
         self,
@@ -239,22 +233,20 @@ class _PersistentBrowserSync:
         shared: dict[str, Any],
         plan: dict[str, Any],
         launch_options: dict[str, Any],
-        default_context: Any,
-        default_dir: str,
+        spare_options: dict[str, Any],
     ) -> None:
         self._playwright = playwright
         self._shared = shared
         self._plan = plan
         self._launch_options = launch_options
+        self._spare_options = spare_options
         self._version = str(plan.get("chrome_version") or "")
         self._contexts: list[Any] = []
-        self._default_context = default_context
-        self._default_used = False
+        self._spare_context: Any = None
         self._profile_dirs: set[str] = set()
         self._closed = False
         self._profile_cleanup = self._cleanup_profiles
         _register_cleanup(self._profile_cleanup)
-        self._track_context(default_context, default_dir)
 
     @property
     def version(self) -> str:
@@ -273,18 +265,9 @@ class _PersistentBrowserSync:
         self._profile_dirs.clear()
 
     def _active_browser(self) -> Any:
-        if self._contexts:
-            try:
-                browser = self._contexts[0].browser
-                if browser is not None:
-                    return browser
-            except Exception:  # noqa: BLE001
-                pass
-        if self._default_context is not None:
-            try:
-                return self._default_context.browser
-            except Exception:  # noqa: BLE001
-                pass
+        for context in [*self._contexts[:1], self._spare_context]:
+            if context is not None and context.browser is not None:
+                return context.browser
         return None
 
     def __getattr__(self, name: str) -> Any:
@@ -305,8 +288,8 @@ class _PersistentBrowserSync:
                 self._profile_dirs.discard(directory)
                 if context in self._contexts:
                     self._contexts.remove(context)
-                if self._default_context is context:
-                    self._default_context = None
+                if self._spare_context is context:
+                    self._spare_context = None
 
         context.close = close
 
@@ -326,35 +309,46 @@ class _PersistentBrowserSync:
         if self._closed:
             raise RuntimeError("Browser is closed")
         options = _normalize_new_context_kwargs(kwargs)
-        if not self._default_used:
-            self._default_used = True
-            if _is_default_context_kwargs(options) and self._default_context is not None:
-                self._contexts.append(self._default_context)
-                return self._default_context
-            if self._default_context is not None:
-                unused = self._default_context
-                self._default_context = None
-                try:
-                    unused.close()
-                except Exception:  # noqa: BLE001
-                    pass
-        context = self._launch_context(options)
+        spare, self._spare_context = self._spare_context, None
+        if spare is not None and options == self._spare_options:
+            self._contexts.append(spare)
+            return spare
+        try:
+            context = self._launch_context(options)
+        except BaseException:
+            self._spare_context = spare
+            raise
         self._contexts.append(context)
+        if spare is not None:
+            try:
+                spare.close()
+            except Exception:  # noqa: BLE001
+                pass
         return context
 
     def new_page(self, **kwargs: Any) -> Any:
         context = self.new_context(**kwargs)
-        return context.new_page()
+        # A persistent context opens with one blank tab: reuse it instead of leaving it behind.
+        pages = context.pages
+        page = pages[0] if len(pages) == 1 and pages[0].url == "about:blank" else context.new_page()
+
+        # Like Browser.new_page(), the page owns its context.
+        def close_context(_page: Any) -> None:
+            try:
+                context.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+        page.once("close", close_context)
+        return page
 
     def close(self) -> None:
         if self._closed:
             return
         self._closed = True
-        contexts = list(self._contexts)
-        if self._default_context is not None and self._default_context not in contexts:
-            contexts.append(self._default_context)
+        contexts = [*self._contexts, *([self._spare_context] if self._spare_context is not None else [])]
         self._contexts.clear()
-        self._default_context = None
+        self._spare_context = None
         for context in contexts:
             try:
                 context.close()
@@ -367,28 +361,26 @@ class _PersistentBrowserSync:
 
 
 class _PersistentBrowserAsync:
-    """Async browser facade over temporary persistent contexts."""
+    """Async counterpart of :class:`_PersistentBrowserSync`."""
 
     def __init__(
         self,
         playwright: Any,
         plan: dict[str, Any],
         launch_options: dict[str, Any],
-        default_context: Any,
-        default_dir: str,
+        spare_options: dict[str, Any],
     ) -> None:
         self._playwright = playwright
         self._plan = plan
         self._launch_options = launch_options
+        self._spare_options = spare_options
         self._version = str(plan.get("chrome_version") or "")
         self._contexts: list[Any] = []
-        self._default_context = default_context
-        self._default_used = False
+        self._spare_context: Any = None
         self._profile_dirs: set[str] = set()
         self._closed = False
         self._profile_cleanup = self._cleanup_profiles
         _register_cleanup(self._profile_cleanup)
-        self._track_context(default_context, default_dir)
 
     @property
     def version(self) -> str:
@@ -407,18 +399,9 @@ class _PersistentBrowserAsync:
         self._profile_dirs.clear()
 
     def _active_browser(self) -> Any:
-        if self._contexts:
-            try:
-                browser = self._contexts[0].browser
-                if browser is not None:
-                    return browser
-            except Exception:  # noqa: BLE001
-                pass
-        if self._default_context is not None:
-            try:
-                return self._default_context.browser
-            except Exception:  # noqa: BLE001
-                pass
+        for context in [*self._contexts[:1], self._spare_context]:
+            if context is not None and context.browser is not None:
+                return context.browser
         return None
 
     def __getattr__(self, name: str) -> Any:
@@ -439,8 +422,8 @@ class _PersistentBrowserAsync:
                 self._profile_dirs.discard(directory)
                 if context in self._contexts:
                     self._contexts.remove(context)
-                if self._default_context is context:
-                    self._default_context = None
+                if self._spare_context is context:
+                    self._spare_context = None
 
         context.close = close
 
@@ -460,35 +443,46 @@ class _PersistentBrowserAsync:
         if self._closed:
             raise RuntimeError("Browser is closed")
         options = _normalize_new_context_kwargs(kwargs)
-        if not self._default_used:
-            self._default_used = True
-            if _is_default_context_kwargs(options) and self._default_context is not None:
-                self._contexts.append(self._default_context)
-                return self._default_context
-            if self._default_context is not None:
-                unused = self._default_context
-                self._default_context = None
-                try:
-                    await unused.close()
-                except Exception:  # noqa: BLE001
-                    pass
-        context = await self._launch_context(options)
+        spare, self._spare_context = self._spare_context, None
+        if spare is not None and options == self._spare_options:
+            self._contexts.append(spare)
+            return spare
+        try:
+            context = await self._launch_context(options)
+        except BaseException:
+            self._spare_context = spare
+            raise
         self._contexts.append(context)
+        if spare is not None:
+            try:
+                await spare.close()
+            except Exception:  # noqa: BLE001
+                pass
         return context
 
     async def new_page(self, **kwargs: Any) -> Any:
         context = await self.new_context(**kwargs)
-        return await context.new_page()
+        # A persistent context opens with one blank tab: reuse it instead of leaving it behind.
+        pages = context.pages
+        page = pages[0] if len(pages) == 1 and pages[0].url == "about:blank" else await context.new_page()
+
+        # Like Browser.new_page(), the page owns its context.
+        async def close_context(_page: Any) -> None:
+            try:
+                await context.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+        page.once("close", close_context)
+        return page
 
     async def close(self) -> None:
         if self._closed:
             return
         self._closed = True
-        contexts = list(self._contexts)
-        if self._default_context is not None and self._default_context not in contexts:
-            contexts.append(self._default_context)
+        contexts = [*self._contexts, *([self._spare_context] if self._spare_context is not None else [])]
         self._contexts.clear()
-        self._default_context = None
+        self._spare_context = None
         for context in contexts:
             try:
                 await context.close()
@@ -589,6 +583,11 @@ def humanize_browser_async(
 
 
 def launch(**kwargs: Any) -> Any:
+    return _launch(kwargs)
+
+
+def _launch(kwargs: dict[str, Any], context_kwargs: dict[str, Any] | None = None) -> Any:
+    """``context_kwargs``: options of the first context, prelaunched when extensions are loaded."""
     extra = {k: v for k, v in kwargs.items() if k not in _LAUNCH_KWARG_KEYS}
     options = _normalize_launch_kwargs(dict(kwargs))
     shared = acquire_sync_playwright()
@@ -597,24 +596,13 @@ def launch(**kwargs: Any) -> Any:
         geo = resolve_geoip_sync(options["proxy"]) if options["geoip"] else None
         plan, launch_options = _prepare(options, geo, extra)
         if plan["fingerprint"]["extensions"]:
-            profile_dir = tempfile.mkdtemp(prefix="micrybrowser-profile-")
+            browser = _PersistentBrowserSync(
+                shared["playwright"], shared, plan, launch_options, _normalize_new_context_kwargs(context_kwargs or {})
+            )
             try:
-                default_context = shared["playwright"].chromium.launch_persistent_context(
-                    profile_dir, **{**launch_options, "no_viewport": True}
-                )
+                browser._spare_context = browser._launch_context(browser._spare_options)
             except BaseException:
-                shutil.rmtree(profile_dir, ignore_errors=True)
-                raise
-            try:
-                browser = _PersistentBrowserSync(
-                    shared["playwright"], shared, plan, launch_options, default_context, profile_dir
-                )
-            except BaseException:
-                try:
-                    default_context.close()
-                except Exception:  # noqa: BLE001
-                    pass
-                shutil.rmtree(profile_dir, ignore_errors=True)
+                _pending_cleanups.discard(browser._profile_cleanup)
                 raise
         else:
             browser = shared["playwright"].chromium.launch(**launch_options)
@@ -632,6 +620,11 @@ def launch(**kwargs: Any) -> Any:
 
 
 async def launch_async(**kwargs: Any) -> Any:
+    return await _launch_async(kwargs)
+
+
+async def _launch_async(kwargs: dict[str, Any], context_kwargs: dict[str, Any] | None = None) -> Any:
+    """``context_kwargs``: options of the first context, prelaunched when extensions are loaded."""
     from playwright.async_api import async_playwright
 
     extra = {k: v for k, v in kwargs.items() if k not in _LAUNCH_KWARG_KEYS}
@@ -644,22 +637,13 @@ async def launch_async(**kwargs: Any) -> Any:
         with driver_preload():
             pw = await async_playwright().start()
         if plan["fingerprint"]["extensions"]:
-            profile_dir = tempfile.mkdtemp(prefix="micrybrowser-profile-")
+            browser = _PersistentBrowserAsync(
+                pw, plan, launch_options, _normalize_new_context_kwargs(context_kwargs or {})
+            )
             try:
-                default_context = await pw.chromium.launch_persistent_context(
-                    profile_dir, **{**launch_options, "no_viewport": True}
-                )
+                browser._spare_context = await browser._launch_context(browser._spare_options)
             except BaseException:
-                shutil.rmtree(profile_dir, ignore_errors=True)
-                raise
-            try:
-                browser = _PersistentBrowserAsync(pw, plan, launch_options, default_context, profile_dir)
-            except BaseException:
-                try:
-                    await default_context.close()
-                except Exception:  # noqa: BLE001
-                    pass
-                shutil.rmtree(profile_dir, ignore_errors=True)
+                _pending_cleanups.discard(browser._profile_cleanup)
                 raise
         else:
             browser = await pw.chromium.launch(**launch_options)
@@ -703,11 +687,10 @@ def launch_context(
     human_preset = launch_kwargs.get("human_preset", "default")
     human_config = launch_kwargs.get("human_config")
     launch_kwargs["humanize"] = False
-    browser = launch(**launch_kwargs, **launch_extra)
+    new_context_kwargs = build_context_kwargs(color_scheme=color_scheme, context_options=context_options, **context_extra)
+    browser = _launch({**launch_kwargs, **launch_extra}, new_context_kwargs)
     try:
-        context = browser.new_context(
-            **build_context_kwargs(color_scheme=color_scheme, context_options=context_options, **context_extra)
-        )
+        context = browser.new_context(**new_context_kwargs)
     except BaseException:
         browser.close()
         raise
@@ -735,11 +718,10 @@ async def launch_context_async(
     human_preset = launch_kwargs.get("human_preset", "default")
     human_config = launch_kwargs.get("human_config")
     launch_kwargs["humanize"] = False
-    browser = await launch_async(**launch_kwargs, **launch_extra)
+    new_context_kwargs = build_context_kwargs(color_scheme=color_scheme, context_options=context_options, **context_extra)
+    browser = await _launch_async({**launch_kwargs, **launch_extra}, new_context_kwargs)
     try:
-        context = await browser.new_context(
-            **build_context_kwargs(color_scheme=color_scheme, context_options=context_options, **context_extra)
-        )
+        context = await browser.new_context(**new_context_kwargs)
     except BaseException:
         await browser.close()
         raise

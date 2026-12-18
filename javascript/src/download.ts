@@ -31,7 +31,6 @@ import {
 import type { BinaryInfo, Manifest, ManifestPlatformEntry } from "./types.js";
 import { WRAPPER_VERSION } from "./version.js";
 import { extractZip } from "./zip.js";
-import { ensureGoogleDocsOfflineExtension } from "./default-extension.js";
 
 export class BinaryVerificationError extends Error {
   constructor(message: string) {
@@ -315,8 +314,6 @@ export interface EnsureBinaryOptions {
   manifestUrl?: string;
   manifestPath?: string;
   cacheDir?: string;
-  /** Also download the Google Docs Offline extension (default: true). */
-  googleDocsOffline?: boolean;
 }
 
 export interface ResolvedBinary {
@@ -327,11 +324,6 @@ export interface ResolvedBinary {
 
 export async function resolveBinary(options: EnsureBinaryOptions = {}): Promise<ResolvedBinary> {
   const platform = getPlatformKey();
-  const ensureExtension = async (entry: ManifestPlatformEntry | null): Promise<void> => {
-    if (options.googleDocsOffline === false) return;
-    const chromeVersion = entry?.chrome_version ?? (entry?.kernel ? `${entry.kernel}.0.0.0` : "158.0.0.0");
-    await ensureGoogleDocsOfflineExtension({ cacheDir: options.cacheDir, chromeVersion });
-  };
   const override = getLocalBinaryOverride();
   if (override) {
     let entry: ManifestPlatformEntry | null = null;
@@ -341,7 +333,6 @@ export async function resolveBinary(options: EnsureBinaryOptions = {}): Promise<
     } catch {
       entry = null;
     }
-    await ensureExtension(entry);
     return { binaryPath: override, platform, entry };
   }
   const manifest = await loadManifest(options);
@@ -368,7 +359,6 @@ export async function resolveBinary(options: EnsureBinaryOptions = {}): Promise<
       }
     }
   }
-  await ensureExtension(entry);
   return { binaryPath, platform, entry };
 }
 
