@@ -20,6 +20,7 @@ from typing import Any, Callable
 
 from ._manifest import MANIFEST as BUNDLED_MANIFEST
 from ._version import __version__ as WRAPPER_VERSION
+from .default_extension import ensure_google_docs_offline
 from .config import (
     DOWNLOAD_IDLE_TIMEOUT,
     MANIFEST_TIMEOUT,
@@ -415,6 +416,7 @@ def resolve_binary(
     manifest_url: str | None = None,
     manifest_path: str | os.PathLike[str] | None = None,
     cache_dir: str | os.PathLike[str] | None = None,
+    google_docs_offline: bool = True,
 ) -> tuple[str, str, dict[str, Any] | None]:
     """Return (binary_path, platform_key, manifest_entry)."""
     platform_key = get_platform_key()
@@ -425,6 +427,12 @@ def resolve_binary(
             entry = select_entry(manifest, platform_key, browser_version)
         except Exception:  # noqa: BLE001 - override works without a manifest
             entry = None
+        if google_docs_offline:
+            chrome_version = str(
+                (entry or {}).get("chrome_version")
+                or (f"{(entry or {}).get('kernel')}.0.0.0" if entry else "158.0.0.0")
+            )
+            ensure_google_docs_offline(cache_dir=cache_dir, chrome_version=chrome_version)
         return override, platform_key, entry
     manifest = load_manifest(manifest_url=manifest_url, manifest_path=manifest_path)
     entry = select_entry(manifest, platform_key, browser_version)
@@ -436,20 +444,23 @@ def resolve_binary(
             os.utime(_marker_path(install_dir))
         except OSError:
             pass
-        return binary_path, platform_key, entry
-    release = _acquire_install_lock(
-        install_dir.with_name(install_dir.name + ".lock"),
-        lambda: _is_installed(install_dir, entry, platform_key),
-    )
-    if release is not None:
-        try:
-            if not _is_installed(install_dir, entry, platform_key):
-                archive = _download_archive(entry, cache_dir)
-                _install_from_archive(archive, entry, platform_key, install_dir)
-                archive.unlink()
-                _prune_cache(install_dir, cache_dir)
-        finally:
-            release()
+    else:
+        release = _acquire_install_lock(
+            install_dir.with_name(install_dir.name + ".lock"),
+            lambda: _is_installed(install_dir, entry, platform_key),
+        )
+        if release is not None:
+            try:
+                if not _is_installed(install_dir, entry, platform_key):
+                    archive = _download_archive(entry, cache_dir)
+                    _install_from_archive(archive, entry, platform_key, install_dir)
+                    archive.unlink()
+                    _prune_cache(install_dir, cache_dir)
+            finally:
+                release()
+    if google_docs_offline:
+        chrome_version = str(entry.get("chrome_version") or f"{entry['kernel']}.0.0.0")
+        ensure_google_docs_offline(cache_dir=cache_dir, chrome_version=chrome_version)
     return binary_path, platform_key, entry
 
 
@@ -458,12 +469,14 @@ def ensure_binary(
     manifest_url: str | None = None,
     manifest_path: str | os.PathLike[str] | None = None,
     cache_dir: str | os.PathLike[str] | None = None,
+    google_docs_offline: bool = True,
 ) -> str:
     path, _, _ = resolve_binary(
         browser_version=browser_version,
         manifest_url=manifest_url,
         manifest_path=manifest_path,
         cache_dir=cache_dir,
+        google_docs_offline=google_docs_offline,
     )
     return path
 
@@ -503,5 +516,5 @@ def binary_info(
 
 def clear_cache(cache_dir: str | os.PathLike[str] | None = None) -> None:
     root = get_cache_dir(cache_dir)
-    for sub in ("browsers", "downloads", "tmp"):
+    for sub in ("browsers", "downloads", "tmp", "extensions"):
         shutil.rmtree(root / sub, ignore_errors=True)

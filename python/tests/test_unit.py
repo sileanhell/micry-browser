@@ -79,8 +79,21 @@ def test_persistent_profile_keeps_identity():
         first = resolve_fingerprint(platform_key="windows-x64", chrome_version="158.0.8127.37", user_data_dir=tmp)
         second = resolve_fingerprint(platform_key="windows-x64", chrome_version="158.0.8127.37", user_data_dir=tmp)
         assert first["user_id"] == second["user_id"]
+        assert first["canvas_mark"] == second["canvas_mark"]
+        assert first["audio_fp"] == second["audio_fp"]
+        assert first["webgl_mark"] == second["webgl_mark"]
+        assert first["webgl"] == second["webgl"]
         assert first["screen"] == second["screen"]
         assert first["client_rect_fp"] == second["client_rect_fp"]
+        custom = resolve_fingerprint(
+            {"user_id": "custom-profile-id"},
+            platform_key="windows-x64",
+            chrome_version="158.0.8127.37",
+            user_data_dir=tmp,
+        )
+        assert custom["user_id"] == "custom-profile-id"
+        assert custom["canvas_mark"] == "custom-profile-id"
+        assert custom["webgl_mark"] == "custom-profile-id"
 
 
 def test_bundled_manifest_pins_every_platform():
@@ -234,7 +247,9 @@ def test_install_resumes_partial_download_and_takes_over_dead_installers_lock():
             dead.wait()
             (build["platform_dir"] / "1-2.lock").write_text(f"{dead.pid}@{socket.gethostname()}")
 
-            binary_path, _, _ = resolve_binary(manifest_path=build["manifest_path"], cache_dir=cache)
+            binary_path, _, _ = resolve_binary(
+                manifest_path=build["manifest_path"], cache_dir=cache, google_docs_offline=False
+            )
 
             assert ranges == [f"bytes={half}-"]
             assert binary_path == str(build["install_dir"] / get_executable_relative_path(build["platform"]))
@@ -264,7 +279,9 @@ def test_second_installer_waits_for_lock_holder():
 
         timer = threading.Timer(0.3, finish_install)
         timer.start()
-        binary_path, _, _ = resolve_binary(manifest_path=build["manifest_path"], cache_dir=cache)
+        binary_path, _, _ = resolve_binary(
+            manifest_path=build["manifest_path"], cache_dir=cache, google_docs_offline=False
+        )
         timer.join()
         assert binary_path == str(exe)
         assert lock.exists(), "the waiter must not touch the holder's lock"
@@ -284,6 +301,7 @@ def test_sunbrowser_args_keep_mediarouter_enabled():
         platform_key="windows-x64",
         chrome_version="158.0.8127.37",
         headless=True,
+        google_docs_offline=False,
     )
     try:
         disabled = next(arg for arg in plan["args"] if arg.startswith("--disable-features="))
@@ -303,6 +321,7 @@ def test_profiles_report_platform_gpu_unless_webgl_native(tmp_path: Path):
             platform_key="linux-x64",
             chrome_version="158.0.8127.37",
             fingerprint={"user_id": user_id, **fingerprint},
+            google_docs_offline=False,
         )
         try:
             encoded = next(a for a in plan["args"] if a.startswith("--extended-parameters="))

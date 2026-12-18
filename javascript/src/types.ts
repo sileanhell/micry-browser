@@ -43,6 +43,12 @@ export interface SunBrowserFingerprint {
   deviceMemory?: number;
   /** WebGL UNMASKED_VENDOR_WEBGL string. */
   vendor?: string;
+  /**
+   * SunBrowser canvas noise seed. By default a random mark is generated per
+   * profile or launch (persistent profiles store it across runs); an explicit
+   * value or userId keeps a custom profile consistent. Empty string disables
+   * the canvas mark, leaving the host canvas fingerprint.
+   */
   canvasMark?: string;
   webglMark?: string;
   audioFp?: number;
@@ -70,7 +76,7 @@ export interface SunBrowserFingerprint {
   /** "disabled" disables WebRTC; an address spoofs WebRTC candidates. */
   webrtc?: "disabled" | { address: string; localAddress?: string; allowScanPorts?: string };
   geolocation?: { latitude: number; longitude: number; accuracy?: number };
-  /** Chrome extension paths to load (persistent profiles / headed mode). */
+  /** Extra Chrome extension paths to load alongside the default Google Docs Offline extension. */
   extensions?: string[];
   /** Raw path to a cookies file for SunBrowser. */
   cookiesFile?: string;
@@ -87,6 +93,11 @@ export interface LaunchOptions {
   args?: string[];
   /** Chrome extension paths to load. */
   extensionPaths?: string[];
+  /**
+   * Download and load the Google Docs Offline extension (default: true).
+   * Set false to launch without it.
+   */
+  googleDocsOffline?: boolean;
   /** Include default stealth args/config (default: true). */
   stealthArgs?: boolean;
   /** IANA timezone, e.g. "America/New_York". */

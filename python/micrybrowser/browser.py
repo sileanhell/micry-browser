@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import atexit
 import inspect
+import shutil
 import sys
+import tempfile
 from functools import lru_cache
 from typing import Any
 
@@ -57,6 +59,7 @@ _LAUNCH_KWARG_KEYS = (
     "human_preset",
     "human_config",
     "extension_paths",
+    "google_docs_offline",
     "browser_version",
     "manifest_url",
     "manifest_path",
@@ -90,6 +93,7 @@ def _normalize_launch_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
         "human_preset": "default",
         "human_config": None,
         "extension_paths": None,
+        "google_docs_offline": True,
         "browser_version": None,
         "manifest_url": None,
         "manifest_path": None,
@@ -168,6 +172,7 @@ def _prepare(
         manifest_url=options["manifest_url"],
         manifest_path=options["manifest_path"],
         cache_dir=options["cache_dir"],
+        google_docs_offline=options["google_docs_offline"],
     )
     chrome_version = (
         (entry or {}).get("chrome_version")
@@ -193,9 +198,11 @@ def _prepare(
         geolocation=options["geolocation"],
         client_hints=options["client_hints"],
         extension_paths=options["extension_paths"],
+        google_docs_offline=options["google_docs_offline"],
         cdp_mask=options["cdp_mask"],
         start_time=options["start_time"],
         user_data_dir=user_data_dir,
+        cache_dir=options["cache_dir"],
     )
     # Removed at exit if the browser is never closed.
     remove_config = plan["cleanup"]
@@ -205,8 +212,292 @@ def _prepare(
         remove_config()
 
     plan["cleanup"] = cleanup
+    plan["chrome_version"] = chrome_version
     _register_cleanup(cleanup)
     return plan, _plan_to_playwright_options(plan, binary_path, platform_key, options, extra_launch_kwargs)
+
+
+def _normalize_new_context_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
+    opts = dict(kwargs)
+    if opts.get("viewport") is None and opts.get("no_viewport") is None:
+        opts["no_viewport"] = True
+    if opts.get("viewport") is None:
+        opts.pop("viewport", None)
+    return opts
+
+
+def _is_default_context_kwargs(opts: dict[str, Any]) -> bool:
+    return all(key == "no_viewport" and value is True for key, value in opts.items())
+
+
+class _PersistentBrowserSync:
+    """Browser facade over temporary persistent contexts (extensions need them)."""
+
+    def __init__(
+        self,
+        playwright: Any,
+        shared: dict[str, Any],
+        plan: dict[str, Any],
+        launch_options: dict[str, Any],
+        default_context: Any,
+        default_dir: str,
+    ) -> None:
+        self._playwright = playwright
+        self._shared = shared
+        self._plan = plan
+        self._launch_options = launch_options
+        self._version = str(plan.get("chrome_version") or "")
+        self._contexts: list[Any] = []
+        self._default_context = default_context
+        self._default_used = False
+        self._profile_dirs: set[str] = set()
+        self._closed = False
+        self._profile_cleanup = self._cleanup_profiles
+        _register_cleanup(self._profile_cleanup)
+        self._track_context(default_context, default_dir)
+
+    @property
+    def version(self) -> str:
+        return self._version
+
+    @property
+    def contexts(self) -> list[Any]:
+        return list(self._contexts)
+
+    def is_connected(self) -> bool:
+        return not self._closed
+
+    def _cleanup_profiles(self) -> None:
+        for directory in list(self._profile_dirs):
+            shutil.rmtree(directory, ignore_errors=True)
+        self._profile_dirs.clear()
+
+    def _active_browser(self) -> Any:
+        if self._contexts:
+            try:
+                browser = self._contexts[0].browser
+                if browser is not None:
+                    return browser
+            except Exception:  # noqa: BLE001
+                pass
+        if self._default_context is not None:
+            try:
+                return self._default_context.browser
+            except Exception:  # noqa: BLE001
+                pass
+        return None
+
+    def __getattr__(self, name: str) -> Any:
+        active = self._active_browser()
+        if active is None:
+            raise AttributeError(name)
+        return getattr(active, name)
+
+    def _track_context(self, context: Any, directory: str) -> None:
+        self._profile_dirs.add(directory)
+        orig_close = context.close
+
+        def close(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return orig_close(*args, **kwargs)
+            finally:
+                shutil.rmtree(directory, ignore_errors=True)
+                self._profile_dirs.discard(directory)
+                if context in self._contexts:
+                    self._contexts.remove(context)
+                if self._default_context is context:
+                    self._default_context = None
+
+        context.close = close
+
+    def _launch_context(self, options: dict[str, Any]) -> Any:
+        directory = tempfile.mkdtemp(prefix="micrybrowser-profile-")
+        try:
+            context = self._playwright.chromium.launch_persistent_context(
+                directory, **{**self._launch_options, **options}
+            )
+        except BaseException:
+            shutil.rmtree(directory, ignore_errors=True)
+            raise
+        self._track_context(context, directory)
+        return context
+
+    def new_context(self, **kwargs: Any) -> Any:
+        if self._closed:
+            raise RuntimeError("Browser is closed")
+        options = _normalize_new_context_kwargs(kwargs)
+        if not self._default_used:
+            self._default_used = True
+            if _is_default_context_kwargs(options) and self._default_context is not None:
+                self._contexts.append(self._default_context)
+                return self._default_context
+            if self._default_context is not None:
+                unused = self._default_context
+                self._default_context = None
+                try:
+                    unused.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        context = self._launch_context(options)
+        self._contexts.append(context)
+        return context
+
+    def new_page(self, **kwargs: Any) -> Any:
+        context = self.new_context(**kwargs)
+        return context.new_page()
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        contexts = list(self._contexts)
+        if self._default_context is not None and self._default_context not in contexts:
+            contexts.append(self._default_context)
+        self._contexts.clear()
+        self._default_context = None
+        for context in contexts:
+            try:
+                context.close()
+            except Exception:  # noqa: BLE001
+                pass
+        self._cleanup_profiles()
+        _pending_cleanups.discard(self._profile_cleanup)
+        self._plan["cleanup"]()
+        release_sync_playwright(self._shared)
+
+
+class _PersistentBrowserAsync:
+    """Async browser facade over temporary persistent contexts."""
+
+    def __init__(
+        self,
+        playwright: Any,
+        plan: dict[str, Any],
+        launch_options: dict[str, Any],
+        default_context: Any,
+        default_dir: str,
+    ) -> None:
+        self._playwright = playwright
+        self._plan = plan
+        self._launch_options = launch_options
+        self._version = str(plan.get("chrome_version") or "")
+        self._contexts: list[Any] = []
+        self._default_context = default_context
+        self._default_used = False
+        self._profile_dirs: set[str] = set()
+        self._closed = False
+        self._profile_cleanup = self._cleanup_profiles
+        _register_cleanup(self._profile_cleanup)
+        self._track_context(default_context, default_dir)
+
+    @property
+    def version(self) -> str:
+        return self._version
+
+    @property
+    def contexts(self) -> list[Any]:
+        return list(self._contexts)
+
+    def is_connected(self) -> bool:
+        return not self._closed
+
+    def _cleanup_profiles(self) -> None:
+        for directory in list(self._profile_dirs):
+            shutil.rmtree(directory, ignore_errors=True)
+        self._profile_dirs.clear()
+
+    def _active_browser(self) -> Any:
+        if self._contexts:
+            try:
+                browser = self._contexts[0].browser
+                if browser is not None:
+                    return browser
+            except Exception:  # noqa: BLE001
+                pass
+        if self._default_context is not None:
+            try:
+                return self._default_context.browser
+            except Exception:  # noqa: BLE001
+                pass
+        return None
+
+    def __getattr__(self, name: str) -> Any:
+        active = self._active_browser()
+        if active is None:
+            raise AttributeError(name)
+        return getattr(active, name)
+
+    def _track_context(self, context: Any, directory: str) -> None:
+        self._profile_dirs.add(directory)
+        orig_close = context.close
+
+        async def close(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return await orig_close(*args, **kwargs)
+            finally:
+                shutil.rmtree(directory, ignore_errors=True)
+                self._profile_dirs.discard(directory)
+                if context in self._contexts:
+                    self._contexts.remove(context)
+                if self._default_context is context:
+                    self._default_context = None
+
+        context.close = close
+
+    async def _launch_context(self, options: dict[str, Any]) -> Any:
+        directory = tempfile.mkdtemp(prefix="micrybrowser-profile-")
+        try:
+            context = await self._playwright.chromium.launch_persistent_context(
+                directory, **{**self._launch_options, **options}
+            )
+        except BaseException:
+            shutil.rmtree(directory, ignore_errors=True)
+            raise
+        self._track_context(context, directory)
+        return context
+
+    async def new_context(self, **kwargs: Any) -> Any:
+        if self._closed:
+            raise RuntimeError("Browser is closed")
+        options = _normalize_new_context_kwargs(kwargs)
+        if not self._default_used:
+            self._default_used = True
+            if _is_default_context_kwargs(options) and self._default_context is not None:
+                self._contexts.append(self._default_context)
+                return self._default_context
+            if self._default_context is not None:
+                unused = self._default_context
+                self._default_context = None
+                try:
+                    await unused.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        context = await self._launch_context(options)
+        self._contexts.append(context)
+        return context
+
+    async def new_page(self, **kwargs: Any) -> Any:
+        context = await self.new_context(**kwargs)
+        return await context.new_page()
+
+    async def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        contexts = list(self._contexts)
+        if self._default_context is not None and self._default_context not in contexts:
+            contexts.append(self._default_context)
+        self._contexts.clear()
+        self._default_context = None
+        for context in contexts:
+            try:
+                await context.close()
+            except Exception:  # noqa: BLE001
+                pass
+        self._cleanup_profiles()
+        _pending_cleanups.discard(self._profile_cleanup)
+        self._plan["cleanup"]()
+        await self._playwright.stop()
 
 
 def build_launch_options(**kwargs: Any) -> dict[str, Any]:
@@ -305,15 +596,36 @@ def launch(**kwargs: Any) -> Any:
     try:
         geo = resolve_geoip_sync(options["proxy"]) if options["geoip"] else None
         plan, launch_options = _prepare(options, geo, extra)
-        browser = shared["playwright"].chromium.launch(**launch_options)
+        if plan["fingerprint"]["extensions"]:
+            profile_dir = tempfile.mkdtemp(prefix="micrybrowser-profile-")
+            try:
+                default_context = shared["playwright"].chromium.launch_persistent_context(
+                    profile_dir, **{**launch_options, "no_viewport": True}
+                )
+            except BaseException:
+                shutil.rmtree(profile_dir, ignore_errors=True)
+                raise
+            try:
+                browser = _PersistentBrowserSync(
+                    shared["playwright"], shared, plan, launch_options, default_context, profile_dir
+                )
+            except BaseException:
+                try:
+                    default_context.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                shutil.rmtree(profile_dir, ignore_errors=True)
+                raise
+        else:
+            browser = shared["playwright"].chromium.launch(**launch_options)
+            _close_then(browser, plan, shared)
+            _patch_new_context(browser)
     except BaseException:
         if plan is not None:
             plan["cleanup"]()
         release_sync_playwright(shared)
         raise
 
-    _close_then(browser, plan, shared)
-    _patch_new_context(browser)
     if options["humanize"]:
         patch_browser(browser, resolve_config(options["human_preset"], options["human_config"]))
     return browser
@@ -331,24 +643,43 @@ async def launch_async(**kwargs: Any) -> Any:
     try:
         with driver_preload():
             pw = await async_playwright().start()
-        browser = await pw.chromium.launch(**launch_options)
+        if plan["fingerprint"]["extensions"]:
+            profile_dir = tempfile.mkdtemp(prefix="micrybrowser-profile-")
+            try:
+                default_context = await pw.chromium.launch_persistent_context(
+                    profile_dir, **{**launch_options, "no_viewport": True}
+                )
+            except BaseException:
+                shutil.rmtree(profile_dir, ignore_errors=True)
+                raise
+            try:
+                browser = _PersistentBrowserAsync(pw, plan, launch_options, default_context, profile_dir)
+            except BaseException:
+                try:
+                    await default_context.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                shutil.rmtree(profile_dir, ignore_errors=True)
+                raise
+        else:
+            browser = await pw.chromium.launch(**launch_options)
+            orig_close = browser.close
+
+            async def _close(*args: Any, **close_kwargs: Any) -> Any:
+                try:
+                    return await orig_close(*args, **close_kwargs)
+                finally:
+                    plan["cleanup"]()
+                    await pw.stop()
+
+            browser.close = _close
+            _patch_new_context(browser)
     except BaseException:
         plan["cleanup"]()
         if pw is not None:
             await pw.stop()
         raise
 
-    orig_close = browser.close
-
-    async def _close(*args: Any, **close_kwargs: Any) -> Any:
-        try:
-            return await orig_close(*args, **close_kwargs)
-        finally:
-            plan["cleanup"]()
-            await pw.stop()
-
-    browser.close = _close
-    _patch_new_context(browser)
     if options["humanize"]:
         patch_browser_async(browser, resolve_config(options["human_preset"], options["human_config"]))
     return browser

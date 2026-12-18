@@ -13,6 +13,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { SUNBROWSER_DISABLED_FEATURES, playwrightEnabledFeatures, type PlatformKey } from "./config.js";
+import { ensureGoogleDocsOfflineExtension } from "./default-extension.js";
 import type { ClientHints, LaunchOptions, SunBrowserFingerprint, WebGLGpu } from "./types.js";
 import webglPresets from "./webgl-presets.json" with { type: "json" };
 import { isSocksProxy, normalizeProxy } from "./proxy.js";
@@ -239,9 +240,10 @@ export function resolveFingerprint(
 ): ResolvedFingerprint {
   const def = platformDefaults(platform);
   const stored = readStoredFingerprint(userDataDir);
+  const explicit = options.fingerprint ?? {};
   const fp: SunBrowserFingerprint = {
     ...stored,
-    ...(options.fingerprint ?? {}),
+    ...explicit,
   };
   if (options.screen !== undefined) fp.screen = options.screen;
   if (options.platform !== undefined) fp.platform = options.platform;
@@ -256,11 +258,37 @@ export function resolveFingerprint(
   const platformString = fp.platform ?? def.navigatorPlatform;
   const hardwareConcurrency = fp.hardwareConcurrency ?? randomFrom([4, 8, 12, 16]);
   const deviceMemory = fp.deviceMemory ?? randomFrom([4, 8]);
-  const canvasMark = fp.canvasMark ?? userId;
-  const webglMark = fp.webglMark ?? userId;
-  const webgl = fp.webgl === "native" ? undefined : (fp.webgl ?? webglPresetFor(platform, userId));
-  const audioFp = fp.audioFp ?? 1;
-  const clientRectFp = fp.clientRectFp ?? (hashString(userId) % 20000) + 1;
+  const hasCustomUserId = typeof explicit.userId === "string" && explicit.userId.length > 0;
+
+  // Default: fresh random values per launch/profile. A custom profile (explicit
+  // fields or userId) stays consistent, and persistent profiles keep their
+  // stored identity across launches.
+  let canvasMark: string;
+  if (typeof explicit.canvasMark === "string") canvasMark = explicit.canvasMark;
+  else if (hasCustomUserId) canvasMark = userId;
+  else if (typeof stored.canvasMark === "string") canvasMark = stored.canvasMark;
+  else canvasMark = randomUserId();
+
+  let webglMark: string;
+  if (typeof explicit.webglMark === "string") webglMark = explicit.webglMark;
+  else if (hasCustomUserId) webglMark = userId;
+  else if (typeof stored.webglMark === "string") webglMark = stored.webglMark;
+  else webglMark = userId;
+
+  const webglChoice = hasCustomUserId ? explicit.webgl : fp.webgl;
+  const webgl = webglChoice === "native" ? undefined : (webglChoice ?? webglPresetFor(platform, userId));
+
+  let audioFp: number;
+  if (typeof explicit.audioFp === "number") audioFp = explicit.audioFp;
+  else if (hasCustomUserId) audioFp = (hashString(userId) % 1_000_000) + 1;
+  else if (typeof stored.audioFp === "number") audioFp = stored.audioFp;
+  else audioFp = crypto.randomInt(1, 1_000_000);
+
+  let clientRectFp: number;
+  if (typeof explicit.clientRectFp === "number") clientRectFp = explicit.clientRectFp;
+  else if (hasCustomUserId) clientRectFp = (hashString(userId) % 20000) + 1;
+  else if (typeof stored.clientRectFp === "number") clientRectFp = stored.clientRectFp;
+  else clientRectFp = (hashString(userId) % 20000) + 1;
 
   const derivedHints: ClientHints = {
     platform: def.chPlatform,
@@ -408,126 +436,140 @@ export async function createSunBrowserPlan(input: PlanInput): Promise<SunBrowser
     `--enable-features=${playwrightEnabledFeatures()}`,
   ];
 
-  let cleanup = async (): Promise<void> => {};
   const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "micrybrowser-"));
+  const cleanup = async (): Promise<void> => {
+    pendingConfigDirs.delete(configDir);
+    await fs.promises.rm(configDir, { recursive: true, force: true }).catch(() => {});
+  };
 
-  if (stealth) {
-    const extendedParams: Record<string, unknown> = {
-      UserId: fp.userId,
-      Langs: languages.join(","),
-      AcceptLang: buildAcceptLanguage(languages),
-      ScreenSize: `${fp.screen[0]},${fp.screen[1]}`,
-      HardwareConcurrency: fp.hardwareConcurrency,
-      DeviceMemory: fp.deviceMemory,
-      Platform: fp.platform,
-      CanvasMark: fp.canvasMark,
-      WebGLMark: fp.webglMark,
-      AudioFp: fp.audioFp,
-      ClientRectFp: fp.clientRectFp,
-      StartTime: now,
-      ...(timezone ? { TimeZone: timezone } : {}),
-      ...(fp.vendor ? { Vendor: fp.vendor } : {}),
-      ...(fp.webglFp ? { WebGLFP: fp.webglFp } : {}),
-      ...(fp.cookiesFile ? { CookiesFile: fp.cookiesFile } : {}),
-      ...(fp.customIcon ? { CustomIcon: fp.customIcon } : {}),
-      ...(fp.doNotTrack ? { EnableDoNotTrack: true } : {}),
-      ...(fp.disableBackgroundMode ? { DisableBackgroundMode: true } : {}),
-      ...(fp.disableSavePassword ? { DisableSavePassword: true } : {}),
-      ...(proxy?.username ? { ProxyUser: proxy.username } : {}),
-      ...(proxy?.password ? { ProxyPassword: proxy.password } : {}),
-      ...(!fp.webrtc || fp.webrtc === "disabled"
-        ? { DisableWebRTC: true }
-        : {
-            WebRTCAddress: fp.webrtc.address,
-            ...(fp.webrtc.localAddress ? { WebRTCLocalAddress: fp.webrtc.localAddress } : {}),
-            ...(fp.webrtc.allowScanPorts !== undefined ? { AllowScanPorts: fp.webrtc.allowScanPorts } : {}),
-          }),
-      ...(fp.geolocation
-        ? {
-            Geoposition: `${fp.geolocation.latitude},${fp.geolocation.longitude},${fp.geolocation.accuracy ?? 100}`,
-          }
-        : {}),
-      ...(fp.extendedParams ?? {}),
-    };
-
-    // AdsPower mirrors sunBrowserParams into StaticConfig (except a small set);
-    // SunBrowser reads several fields (DisableWebRTC, WebRTCAddress, ...) from there.
-    const staticExcluded = new Set([
-      "CustomIcon",
-      "WebGLFP",
-      "StaticConfig",
-      "CookiesFile",
-      "DynamicConfig",
-      "Geoposition",
-      "TimeZone",
-    ]);
-    const mirrored: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(extendedParams)) {
-      if (!staticExcluded.has(key)) mirrored[key] = value;
+  try {
+    if (stealth) {
+      const extendedParams: Record<string, unknown> = {
+        UserId: fp.userId,
+        Langs: languages.join(","),
+        AcceptLang: buildAcceptLanguage(languages),
+        ScreenSize: `${fp.screen[0]},${fp.screen[1]}`,
+        HardwareConcurrency: fp.hardwareConcurrency,
+        DeviceMemory: fp.deviceMemory,
+        Platform: fp.platform,
+        CanvasMark: fp.canvasMark,
+        WebGLMark: fp.webglMark,
+        AudioFp: fp.audioFp,
+        ClientRectFp: fp.clientRectFp,
+        StartTime: now,
+        ...(timezone ? { TimeZone: timezone } : {}),
+        ...(fp.vendor ? { Vendor: fp.vendor } : {}),
+        ...(fp.webglFp ? { WebGLFP: fp.webglFp } : {}),
+        ...(fp.cookiesFile ? { CookiesFile: fp.cookiesFile } : {}),
+        ...(fp.customIcon ? { CustomIcon: fp.customIcon } : {}),
+        ...(fp.doNotTrack ? { EnableDoNotTrack: true } : {}),
+        ...(fp.disableBackgroundMode ? { DisableBackgroundMode: true } : {}),
+        ...(fp.disableSavePassword ? { DisableSavePassword: true } : {}),
+        ...(proxy?.username ? { ProxyUser: proxy.username } : {}),
+        ...(proxy?.password ? { ProxyPassword: proxy.password } : {}),
+        ...(!fp.webrtc || fp.webrtc === "disabled"
+          ? { DisableWebRTC: true }
+          : {
+              WebRTCAddress: fp.webrtc.address,
+              ...(fp.webrtc.localAddress ? { WebRTCLocalAddress: fp.webrtc.localAddress } : {}),
+              ...(fp.webrtc.allowScanPorts !== undefined ? { AllowScanPorts: fp.webrtc.allowScanPorts } : {}),
+            }),
+        ...(fp.geolocation
+          ? {
+              Geoposition: `${fp.geolocation.latitude},${fp.geolocation.longitude},${fp.geolocation.accuracy ?? 100}`,
+            }
+          : {}),
+        ...(fp.extendedParams ?? {}),
+      };
+  
+      // AdsPower mirrors sunBrowserParams into StaticConfig (except a small set);
+      // SunBrowser reads several fields (DisableWebRTC, WebRTCAddress, ...) from there.
+      const staticExcluded = new Set([
+        "CustomIcon",
+        "WebGLFP",
+        "StaticConfig",
+        "CookiesFile",
+        "DynamicConfig",
+        "Geoposition",
+        "TimeZone",
+      ]);
+      const mirrored: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(extendedParams)) {
+        if (!staticExcluded.has(key)) mirrored[key] = value;
+      }
+      const staticConfig: Record<string, unknown> = {
+        ...mirrored,
+        Langs: languages.join(","),
+        AcceptLang: buildAcceptLanguage(languages),
+        UserAgentMetadata: fp.clientHints,
+        ...(timezone ? { TimeZone: timezone } : {}),
+        ...(cdpMask || fp.disableJsDebugger ? { DisableJsDebugger: fp.disableJsDebugger ?? true } : {}),
+        ...(fp.automationControlled !== undefined ? { AutomationControlled: fp.automationControlled } : {}),
+        ...(fp.staticConfig ?? {}),
+      };
+  
+      try {
+        const staticPath = path.join(configDir, "static.cfg");
+        const dynamicPath = path.join(configDir, "dynamic.cfg");
+        fs.writeFileSync(staticPath, customBase64Encode(JSON.stringify(staticConfig)), "utf-8");
+        fs.writeFileSync(
+          dynamicPath,
+          customBase64Encode(JSON.stringify(timezone ? { TimeZone: timezone } : {})),
+          "utf-8"
+        );
+        extendedParams.StaticConfig = staticPath;
+        extendedParams.DynamicConfig = dynamicPath;
+  
+        if (!fp.webglFp && fp.webgl) {
+          const webglPath = path.join(configDir, "webgl.json");
+          fs.writeFileSync(webglPath, JSON.stringify(buildWebglConfig(platform, fp.webgl)), "utf-8");
+          extendedParams.WebGLFP = webglPath;
+        }
+        const ua = options.userAgent ?? buildUserAgent(platform, chromeVersion);
+        baseArgs.push(
+          `--user-agent=${ua}`,
+          `--lang=${locale}`,
+          `--window-size=${fp.screen[0]},${fp.screen[1]}`,
+          `--protected-userid=${fp.userId}`,
+          `--protected-screensize=${fp.screen[0]},${fp.screen[1]}`,
+          `--protected-platform=${fp.platform}`,
+          `--protected-hardwareconcurrency=${fp.hardwareConcurrency}`,
+          `--protected-devicememory=${fp.deviceMemory}`,
+          `--protected-canvasmark=${fp.canvasMark}`,
+          `--protected-webglmark=${fp.webglMark}`,
+          `--protected-audiofp=${fp.audioFp}`,
+          `--protected-clientrectfp=${fp.clientRectFp}`,
+          ...(fp.vendor ? [`--protected-vendor=${fp.vendor}`] : []),
+          `--extended-parameters=${customBase64Encode(JSON.stringify(extendedParams))}`
+        );
+        if (!headless || platform.startsWith("windows")) {
+          baseArgs.push("--ignore-gpu-blocklist");
+        }
+      } catch (err) {
+        await fs.promises.rm(configDir, { recursive: true, force: true }).catch(() => {});
+        throw err;
+      }
     }
-    const staticConfig: Record<string, unknown> = {
-      ...mirrored,
-      Langs: languages.join(","),
-      AcceptLang: buildAcceptLanguage(languages),
-      UserAgentMetadata: fp.clientHints,
-      ...(timezone ? { TimeZone: timezone } : {}),
-      ...(cdpMask || fp.disableJsDebugger ? { DisableJsDebugger: fp.disableJsDebugger ?? true } : {}),
-      ...(fp.automationControlled !== undefined ? { AutomationControlled: fp.automationControlled } : {}),
-      ...(fp.staticConfig ?? {}),
-    };
 
-    try {
-      const staticPath = path.join(configDir, "static.cfg");
-      const dynamicPath = path.join(configDir, "dynamic.cfg");
-      fs.writeFileSync(staticPath, customBase64Encode(JSON.stringify(staticConfig)), "utf-8");
-      fs.writeFileSync(
-        dynamicPath,
-        customBase64Encode(JSON.stringify(timezone ? { TimeZone: timezone } : {})),
-        "utf-8"
+    const extensions = [...fp.extensions];
+    if (options.googleDocsOffline !== false) {
+      extensions.unshift(
+        await ensureGoogleDocsOfflineExtension({
+          cacheDir: options.cacheDir,
+          chromeVersion,
+        })
       );
-      extendedParams.StaticConfig = staticPath;
-      extendedParams.DynamicConfig = dynamicPath;
-
-      if (!fp.webglFp && fp.webgl) {
-        const webglPath = path.join(configDir, "webgl.json");
-        fs.writeFileSync(webglPath, JSON.stringify(buildWebglConfig(platform, fp.webgl)), "utf-8");
-        extendedParams.WebGLFP = webglPath;
-      }
-      const ua = options.userAgent ?? buildUserAgent(platform, chromeVersion);
-      baseArgs.push(
-        `--user-agent=${ua}`,
-        `--lang=${locale}`,
-        `--window-size=${fp.screen[0]},${fp.screen[1]}`,
-        `--protected-userid=${fp.userId}`,
-        `--protected-screensize=${fp.screen[0]},${fp.screen[1]}`,
-        `--protected-platform=${fp.platform}`,
-        `--protected-hardwareconcurrency=${fp.hardwareConcurrency}`,
-        `--protected-devicememory=${fp.deviceMemory}`,
-        `--protected-canvasmark=${fp.canvasMark}`,
-        `--protected-webglmark=${fp.webglMark}`,
-        `--protected-audiofp=${fp.audioFp}`,
-        `--protected-clientrectfp=${fp.clientRectFp}`,
-        ...(fp.vendor ? [`--protected-vendor=${fp.vendor}`] : []),
-        `--extended-parameters=${customBase64Encode(JSON.stringify(extendedParams))}`
-      );
-      if (fp.extensions.length) {
-        const ext = fp.extensions.map((p) => path.resolve(p)).join(",");
-        baseArgs.push(`--load-extension=${ext}`, `--disable-extensions-except=${ext}`);
-      }
-      if (!headless || platform.startsWith("windows")) {
-        baseArgs.push("--ignore-gpu-blocklist");
-      }
-    } catch (err) {
-      await fs.promises.rm(configDir, { recursive: true, force: true }).catch(() => {});
-      throw err;
+    }
+    fp.extensions = extensions;
+    if (extensions.length) {
+      const ext = extensions.map((p) => path.resolve(p)).join(",");
+      baseArgs.push(`--load-extension=${ext}`, `--disable-extensions-except=${ext}`);
     }
     registerConfigDir(configDir);
-    cleanup = async () => {
-      pendingConfigDirs.delete(configDir);
-      await fs.promises.rm(configDir, { recursive: true, force: true }).catch(() => {});
-    };
-  } else {
+  } catch (err) {
+    pendingConfigDirs.delete(configDir);
     await fs.promises.rm(configDir, { recursive: true, force: true }).catch(() => {});
+    throw err;
   }
 
   const args = mergeArgs(baseArgs, [...proxyArgs, ...(options.args ?? [])]);

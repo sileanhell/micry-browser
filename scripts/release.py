@@ -48,7 +48,7 @@ PY_VERSION_RE = re.compile(r'^__version__ = "([^"]+)"$', re.MULTILINE)
 PY_MANIFEST_RE = re.compile(r'^MANIFEST = json\.loads\(\n    r"""\n(.*)\n"""\n\)$', re.MULTILINE | re.DOTALL)
 PY_WEBGL_PRESETS_RE = re.compile(r'^WEBGL_PRESETS = json\.loads\(\n    r"""\n(.*)\n"""\n\)$', re.MULTILINE | re.DOTALL)
 # Each package ships its own copy of these; the repository root holds the source.
-LEGAL_FILES = ("LICENSE", "THIRD_PARTY_NOTICES.md")
+LEGAL_FILES = ("LICENSE",)
 
 
 def load_json(path: Path) -> dict:

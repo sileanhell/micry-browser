@@ -73,9 +73,17 @@ test("persistent profile keeps fingerprint identity across launches", () => {
     const first = resolveFingerprint({}, "windows-x64", "158.0.8127.37", dir);
     const second = resolveFingerprint({}, "windows-x64", "158.0.8127.37", dir);
     expect(second.userId).toBe(first.userId);
+    expect(second.canvasMark).toBe(first.canvasMark);
+    expect(second.audioFp).toBe(first.audioFp);
+    expect(second.webglMark).toBe(first.webglMark);
+    expect(second.webgl).toEqual(first.webgl);
     expect(second.screen).toEqual(first.screen);
     expect(second.hardwareConcurrency).toBe(first.hardwareConcurrency);
     expect(second.clientRectFp).toBe(first.clientRectFp);
+    const custom = resolveFingerprint({ fingerprint: { userId: "custom-profile-id" } }, "windows-x64", "158.0.8127.37", dir);
+    expect(custom.userId).toBe("custom-profile-id");
+    expect(custom.canvasMark).toBe("custom-profile-id");
+    expect(custom.webglMark).toBe("custom-profile-id");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -251,7 +259,7 @@ test("first install resumes a partial download, takes over a dead installer's lo
     const deadPid = spawnSync(process.execPath, ["-e", ""]).pid;
     fs.writeFileSync(`${build.installDir}.lock`, `${deadPid}@${os.hostname()}`);
 
-    const { binaryPath } = await resolveBinary({ manifestPath: build.manifestPath, cacheDir: dir });
+    const { binaryPath } = await resolveBinary({ manifestPath: build.manifestPath, cacheDir: dir, googleDocsOffline: false });
 
     expect(ranges).toEqual([`bytes=${half}-`]);
     expect(binaryPath).toBe(path.join(build.installDir, getExecutableRelativePath(build.platform)));
@@ -270,7 +278,7 @@ test("a second installer waits for the lock holder instead of downloading", asyn
     // Port 9 (discard) refuses connections: any download attempt would fail the test.
     const build = fakeBuild(dir, "http://127.0.0.1:9/build.zip");
     fs.writeFileSync(`${build.installDir}.lock`, `${process.pid}@${os.hostname()}`);
-    const waiting = resolveBinary({ manifestPath: build.manifestPath, cacheDir: dir });
+    const waiting = resolveBinary({ manifestPath: build.manifestPath, cacheDir: dir, googleDocsOffline: false });
     // Real time on purpose: the waiter polls the lock file on the platform clock;
     // this gives it time to start (and to fail by downloading, if it would).
     await Bun.sleep(300);
@@ -296,7 +304,7 @@ test("humanize presets resolve", () => {
 
 test("SunBrowser args override Playwright feature list without disabling MediaRouter", async () => {
   const plan = await createSunBrowserPlan({
-    options: {},
+    options: { googleDocsOffline: false },
     platform: "windows-x64",
     chromeVersion: "158.0.8127.37",
     headless: true,
@@ -316,7 +324,7 @@ test("profiles report a real platform GPU through WebGLFP unless webgl is native
   const userId = Buffer.from("0123456789abcdef").toString("base64url");
   const webglConfigOf = async (fingerprint: Record<string, unknown>) => {
     const plan = await createSunBrowserPlan({
-      options: { fingerprint: { userId, ...fingerprint } },
+      options: { googleDocsOffline: false, fingerprint: { userId, ...fingerprint } },
       platform: "linux-x64",
       chromeVersion: "158.0.8127.37",
       headless: true,

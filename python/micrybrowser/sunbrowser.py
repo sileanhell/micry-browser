@@ -15,6 +15,7 @@ from typing import Any
 
 from ._webgl_presets import WEBGL_PRESETS
 from .config import SUNBROWSER_DISABLED_FEATURES, playwright_enabled_features
+from .default_extension import ensure_google_docs_offline
 from .proxy import is_socks_proxy, normalize_proxy
 
 _CUSTOM_ALPHABET = "hTy1bfRJz4nLPcBCO7WtmNIaGvVeul5Zo8kq32UxrYw_-0gsjp96SDFXQiEMKdHA"
@@ -200,7 +201,8 @@ def resolve_fingerprint(
         platform_key = get_platform_key()
     defaults = _platform_defaults(platform_key)
     stored = _read_stored(user_data_dir)
-    fp: dict[str, Any] = {**stored, **(fingerprint or {})}
+    explicit = fingerprint or {}
+    fp: dict[str, Any] = {**stored, **explicit}
     if screen is not None:
         fp["screen"] = screen
     if platform is not None:
@@ -221,12 +223,52 @@ def resolve_fingerprint(
     platform_string = fp.get("platform") or defaults["navigator_platform"]
     hw = int(fp.get("hardware_concurrency") or random.choice([4, 8, 12, 16]))
     mem = int(fp.get("device_memory") or random.choice([4, 8]))
-    canvas_mark = str(fp.get("canvas_mark") or user_id)
-    webgl_mark = str(fp.get("webgl_mark") or user_id)
-    webgl_choice = fp.get("webgl")
+    explicit_canvas_mark = explicit.get("canvas_mark")
+    explicit_webgl_mark = explicit.get("webgl_mark")
+    explicit_audio_fp = explicit.get("audio_fp")
+    explicit_client_rect_fp = explicit.get("client_rect_fp")
+    explicit_user_id = explicit.get("user_id")
+    # Default: fresh random values per launch/profile. A custom profile (explicit
+    # fields or user_id) stays consistent, and persistent profiles keep their
+    # stored identity across launches.
+    if explicit_canvas_mark is not None:
+        canvas_mark = str(explicit_canvas_mark)
+    elif explicit_user_id:
+        canvas_mark = str(explicit_user_id)
+    elif stored.get("canvas_mark") is not None:
+        canvas_mark = str(stored["canvas_mark"])
+    else:
+        canvas_mark = random_user_id()
+
+    if explicit_webgl_mark is not None:
+        webgl_mark = str(explicit_webgl_mark)
+    elif explicit_user_id:
+        webgl_mark = str(explicit_user_id)
+    elif stored.get("webgl_mark") is not None:
+        webgl_mark = str(stored["webgl_mark"])
+    else:
+        webgl_mark = user_id
+
+    webgl_choice = explicit.get("webgl") if explicit_user_id else fp.get("webgl")
     webgl = None if webgl_choice == "native" else (webgl_choice or webgl_preset_for(platform_key, user_id))
-    audio_fp = fp.get("audio_fp", 1)
-    client_rect_fp = int(fp.get("client_rect_fp") or (_hash_string(user_id) % 20000) + 1)
+
+    if explicit_audio_fp is not None:
+        audio_fp = int(explicit_audio_fp)
+    elif explicit_user_id:
+        audio_fp = (_hash_string(user_id) % 1_000_000) + 1
+    elif stored.get("audio_fp") is not None:
+        audio_fp = int(stored["audio_fp"])
+    else:
+        audio_fp = random.randint(1, 1_000_000)
+
+    if explicit_client_rect_fp is not None:
+        client_rect_fp = int(explicit_client_rect_fp)
+    elif explicit_user_id:
+        client_rect_fp = (_hash_string(user_id) % 20000) + 1
+    elif stored.get("client_rect_fp") is not None:
+        client_rect_fp = int(stored["client_rect_fp"])
+    else:
+        client_rect_fp = (_hash_string(user_id) % 20000) + 1
     derived_hints = {
         "platform": defaults["ch_platform"],
         "platformVersion": defaults["ch_platform_version"],
@@ -354,9 +396,11 @@ def create_sunbrowser_plan(
     geolocation: Any = None,
     client_hints: dict[str, Any] | None = None,
     extension_paths: list[str] | None = None,
+    google_docs_offline: bool = True,
     cdp_mask: bool = True,
     start_time: int | None = None,
     user_data_dir: str | os.PathLike[str] | None = None,
+    cache_dir: str | os.PathLike[str] | None = None,
 ) -> dict[str, Any]:
     langs = resolve_languages(locale, languages)
     locale_value = locale or langs[0] or "en-US"
@@ -395,115 +439,127 @@ def create_sunbrowser_plan(
     config_dir = tempfile.mkdtemp(prefix="micrybrowser-")
     cleanup = lambda: shutil.rmtree(config_dir, ignore_errors=True)  # noqa: E731
 
-    if stealth_args:
-        extended: dict[str, Any] = {
-            "UserId": fp["user_id"],
-            "Langs": ",".join(langs),
-            "AcceptLang": build_accept_language(langs),
-            "ScreenSize": f"{fp['screen'][0]},{fp['screen'][1]}",
-            "HardwareConcurrency": fp["hardware_concurrency"],
-            "DeviceMemory": fp["device_memory"],
-            "Platform": fp["platform"],
-            "CanvasMark": fp["canvas_mark"],
-            "WebGLMark": fp["webgl_mark"],
-            "AudioFp": fp["audio_fp"],
-            "ClientRectFp": fp["client_rect_fp"],
-            "StartTime": now,
-            **({"TimeZone": timezone} if timezone else {}),
-            **({"Vendor": fp["vendor"]} if fp["vendor"] else {}),
-            **({"WebGLFP": fp["webgl_fp"]} if fp["webgl_fp"] else {}),
-            **({"CookiesFile": fp["cookies_file"]} if fp["cookies_file"] else {}),
-            **({"CustomIcon": fp["custom_icon"]} if fp["custom_icon"] else {}),
-            **({"EnableDoNotTrack": True} if fp["do_not_track"] else {}),
-            **({"DisableBackgroundMode": True} if fp["disable_background_mode"] else {}),
-            **({"DisableSavePassword": True} if fp["disable_save_password"] else {}),
-            **({"ProxyUser": normalized_proxy["username"]} if normalized_proxy and normalized_proxy.get("username") else {}),
-            **({"ProxyPassword": normalized_proxy["password"]} if normalized_proxy and normalized_proxy.get("password") else {}),
-        }
-        if not fp["webrtc"] or fp["webrtc"] == "disabled":
-            extended["DisableWebRTC"] = True
-        elif isinstance(fp["webrtc"], dict):
-            extended["WebRTCAddress"] = fp["webrtc"].get("address", "")
-            if fp["webrtc"].get("local_address"):
-                extended["WebRTCLocalAddress"] = fp["webrtc"]["local_address"]
-            if "allow_scan_ports" in fp["webrtc"]:
-                extended["AllowScanPorts"] = fp["webrtc"]["allow_scan_ports"]
-        if fp["geolocation"]:
-            geo = fp["geolocation"]
-            extended["Geoposition"] = f"{geo['latitude']},{geo['longitude']},{geo.get('accuracy', 100)}"
-        extended.update(fp["extended_params"])
+    try:
+        if stealth_args:
+            extended: dict[str, Any] = {
+                "UserId": fp["user_id"],
+                "Langs": ",".join(langs),
+                "AcceptLang": build_accept_language(langs),
+                "ScreenSize": f"{fp['screen'][0]},{fp['screen'][1]}",
+                "HardwareConcurrency": fp["hardware_concurrency"],
+                "DeviceMemory": fp["device_memory"],
+                "Platform": fp["platform"],
+                "CanvasMark": fp["canvas_mark"],
+                "WebGLMark": fp["webgl_mark"],
+                "AudioFp": fp["audio_fp"],
+                "ClientRectFp": fp["client_rect_fp"],
+                "StartTime": now,
+                **({"TimeZone": timezone} if timezone else {}),
+                **({"Vendor": fp["vendor"]} if fp["vendor"] else {}),
+                **({"WebGLFP": fp["webgl_fp"]} if fp["webgl_fp"] else {}),
+                **({"CookiesFile": fp["cookies_file"]} if fp["cookies_file"] else {}),
+                **({"CustomIcon": fp["custom_icon"]} if fp["custom_icon"] else {}),
+                **({"EnableDoNotTrack": True} if fp["do_not_track"] else {}),
+                **({"DisableBackgroundMode": True} if fp["disable_background_mode"] else {}),
+                **({"DisableSavePassword": True} if fp["disable_save_password"] else {}),
+                **({"ProxyUser": normalized_proxy["username"]} if normalized_proxy and normalized_proxy.get("username") else {}),
+                **({"ProxyPassword": normalized_proxy["password"]} if normalized_proxy and normalized_proxy.get("password") else {}),
+            }
+            if not fp["webrtc"] or fp["webrtc"] == "disabled":
+                extended["DisableWebRTC"] = True
+            elif isinstance(fp["webrtc"], dict):
+                extended["WebRTCAddress"] = fp["webrtc"].get("address", "")
+                if fp["webrtc"].get("local_address"):
+                    extended["WebRTCLocalAddress"] = fp["webrtc"]["local_address"]
+                if "allow_scan_ports" in fp["webrtc"]:
+                    extended["AllowScanPorts"] = fp["webrtc"]["allow_scan_ports"]
+            if fp["geolocation"]:
+                geo = fp["geolocation"]
+                extended["Geoposition"] = f"{geo['latitude']},{geo['longitude']},{geo.get('accuracy', 100)}"
+            extended.update(fp["extended_params"])
+    
+            # AdsPower mirrors sunBrowserParams into StaticConfig (except a small set);
+            # SunBrowser reads several fields (DisableWebRTC, WebRTCAddress, ...) from there.
+            static_excluded = {
+                "CustomIcon",
+                "WebGLFP",
+                "StaticConfig",
+                "CookiesFile",
+                "DynamicConfig",
+                "Geoposition",
+                "TimeZone",
+            }
+            static_config: dict[str, Any] = {
+                **{k: v for k, v in extended.items() if k not in static_excluded},
+                "Langs": ",".join(langs),
+                "AcceptLang": build_accept_language(langs),
+                "UserAgentMetadata": fp["client_hints"],
+                **({"TimeZone": timezone} if timezone else {}),
+                **(
+                    {"DisableJsDebugger": fp["disable_js_debugger"] if fp["disable_js_debugger"] is not None else True}
+                    if (cdp_mask or fp["disable_js_debugger"])
+                    else {}
+                ),
+                **(
+                    {"AutomationControlled": fp["automation_controlled"]}
+                    if fp["automation_controlled"] is not None
+                    else {}
+                ),
+                **fp["static_config"],
+            }
+    
+            static_path = Path(config_dir) / "static.cfg"
+            dynamic_path = Path(config_dir) / "dynamic.cfg"
+            static_path.write_text(custom_base64_encode(json.dumps(static_config)), encoding="utf-8")
+            dynamic_path.write_text(
+                custom_base64_encode(json.dumps({"TimeZone": timezone} if timezone else {})),
+                encoding="utf-8",
+            )
+            extended["StaticConfig"] = str(static_path)
+            extended["DynamicConfig"] = str(dynamic_path)
+            if not fp["webgl_fp"] and fp["webgl"]:
+                webgl_path = Path(config_dir) / "webgl.json"
+                webgl_path.write_text(json.dumps(build_webgl_config(platform_key, fp["webgl"])), encoding="utf-8")
+                extended["WebGLFP"] = str(webgl_path)
+    
+            ua = user_agent or build_user_agent(platform_key, chrome_version)
+            base_args.extend(
+                [
+                    f"--user-agent={ua}",
+                    f"--lang={locale_value}",
+                    f"--window-size={fp['screen'][0]},{fp['screen'][1]}",
+                    f"--protected-userid={fp['user_id']}",
+                    f"--protected-screensize={fp['screen'][0]},{fp['screen'][1]}",
+                    f"--protected-platform={fp['platform']}",
+                    f"--protected-hardwareconcurrency={fp['hardware_concurrency']}",
+                    f"--protected-devicememory={fp['device_memory']}",
+                    f"--protected-canvasmark={fp['canvas_mark']}",
+                    f"--protected-webglmark={fp['webgl_mark']}",
+                    f"--protected-audiofp={fp['audio_fp']}",
+                    f"--protected-clientrectfp={fp['client_rect_fp']}",
+                ]
+            )
+            if fp["vendor"]:
+                base_args.append(f"--protected-vendor={fp['vendor']}")
+            base_args.append(f"--extended-parameters={custom_base64_encode(json.dumps(extended))}")
+            if not headless or platform_key.startswith("windows"):
+                base_args.append("--ignore-gpu-blocklist")
 
-        # AdsPower mirrors sunBrowserParams into StaticConfig (except a small set);
-        # SunBrowser reads several fields (DisableWebRTC, WebRTCAddress, ...) from there.
-        static_excluded = {
-            "CustomIcon",
-            "WebGLFP",
-            "StaticConfig",
-            "CookiesFile",
-            "DynamicConfig",
-            "Geoposition",
-            "TimeZone",
-        }
-        static_config: dict[str, Any] = {
-            **{k: v for k, v in extended.items() if k not in static_excluded},
-            "Langs": ",".join(langs),
-            "AcceptLang": build_accept_language(langs),
-            "UserAgentMetadata": fp["client_hints"],
-            **({"TimeZone": timezone} if timezone else {}),
-            **(
-                {"DisableJsDebugger": fp["disable_js_debugger"] if fp["disable_js_debugger"] is not None else True}
-                if (cdp_mask or fp["disable_js_debugger"])
-                else {}
-            ),
-            **(
-                {"AutomationControlled": fp["automation_controlled"]}
-                if fp["automation_controlled"] is not None
-                else {}
-            ),
-            **fp["static_config"],
-        }
-
-        static_path = Path(config_dir) / "static.cfg"
-        dynamic_path = Path(config_dir) / "dynamic.cfg"
-        static_path.write_text(custom_base64_encode(json.dumps(static_config)), encoding="utf-8")
-        dynamic_path.write_text(
-            custom_base64_encode(json.dumps({"TimeZone": timezone} if timezone else {})),
-            encoding="utf-8",
-        )
-        extended["StaticConfig"] = str(static_path)
-        extended["DynamicConfig"] = str(dynamic_path)
-        if not fp["webgl_fp"] and fp["webgl"]:
-            webgl_path = Path(config_dir) / "webgl.json"
-            webgl_path.write_text(json.dumps(build_webgl_config(platform_key, fp["webgl"])), encoding="utf-8")
-            extended["WebGLFP"] = str(webgl_path)
-
-        ua = user_agent or build_user_agent(platform_key, chrome_version)
-        base_args.extend(
-            [
-                f"--user-agent={ua}",
-                f"--lang={locale_value}",
-                f"--window-size={fp['screen'][0]},{fp['screen'][1]}",
-                f"--protected-userid={fp['user_id']}",
-                f"--protected-screensize={fp['screen'][0]},{fp['screen'][1]}",
-                f"--protected-platform={fp['platform']}",
-                f"--protected-hardwareconcurrency={fp['hardware_concurrency']}",
-                f"--protected-devicememory={fp['device_memory']}",
-                f"--protected-canvasmark={fp['canvas_mark']}",
-                f"--protected-webglmark={fp['webgl_mark']}",
-                f"--protected-audiofp={fp['audio_fp']}",
-                f"--protected-clientrectfp={fp['client_rect_fp']}",
-            ]
-        )
-        if fp["vendor"]:
-            base_args.append(f"--protected-vendor={fp['vendor']}")
-        base_args.append(f"--extended-parameters={custom_base64_encode(json.dumps(extended))}")
-        if fp["extensions"]:
-            ext_value = ",".join(str(Path(p).resolve()) for p in fp["extensions"])
+        extensions = list(fp["extensions"])
+        if google_docs_offline:
+            extensions.insert(
+                0,
+                ensure_google_docs_offline(cache_dir=cache_dir, chrome_version=chrome_version),
+            )
+        fp["extensions"] = extensions
+        if extensions:
+            ext_value = ",".join(str(Path(p).resolve()) for p in extensions)
             base_args.extend([f"--load-extension={ext_value}", f"--disable-extensions-except={ext_value}"])
-        if not headless or platform_key.startswith("windows"):
-            base_args.append("--ignore-gpu-blocklist")
-    else:
+        elif not stealth_args:
+            cleanup()
+    except BaseException:
         cleanup()
+        raise
 
     final_args = merge_args(base_args, proxy_args + list(args or []))
     env = dict(os.environ)

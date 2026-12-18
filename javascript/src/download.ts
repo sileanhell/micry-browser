@@ -31,6 +31,7 @@ import {
 import type { BinaryInfo, Manifest, ManifestPlatformEntry } from "./types.js";
 import { WRAPPER_VERSION } from "./version.js";
 import { extractZip } from "./zip.js";
+import { ensureGoogleDocsOfflineExtension } from "./default-extension.js";
 
 export class BinaryVerificationError extends Error {
   constructor(message: string) {
@@ -314,6 +315,8 @@ export interface EnsureBinaryOptions {
   manifestUrl?: string;
   manifestPath?: string;
   cacheDir?: string;
+  /** Also download the Google Docs Offline extension (default: true). */
+  googleDocsOffline?: boolean;
 }
 
 export interface ResolvedBinary {
@@ -324,6 +327,11 @@ export interface ResolvedBinary {
 
 export async function resolveBinary(options: EnsureBinaryOptions = {}): Promise<ResolvedBinary> {
   const platform = getPlatformKey();
+  const ensureExtension = async (entry: ManifestPlatformEntry | null): Promise<void> => {
+    if (options.googleDocsOffline === false) return;
+    const chromeVersion = entry?.chrome_version ?? (entry?.kernel ? `${entry.kernel}.0.0.0` : "158.0.0.0");
+    await ensureGoogleDocsOfflineExtension({ cacheDir: options.cacheDir, chromeVersion });
+  };
   const override = getLocalBinaryOverride();
   if (override) {
     let entry: ManifestPlatformEntry | null = null;
@@ -333,6 +341,7 @@ export async function resolveBinary(options: EnsureBinaryOptions = {}): Promise<
     } catch {
       entry = null;
     }
+    await ensureExtension(entry);
     return { binaryPath: override, platform, entry };
   }
   const manifest = await loadManifest(options);
@@ -344,21 +353,22 @@ export async function resolveBinary(options: EnsureBinaryOptions = {}): Promise<
     // The marker's mtime records the last use; pruneCache keeps recently used builds.
     const now = new Date();
     await fsp.utimes(markerPath(installDir), now, now).catch(() => {});
-    return { binaryPath, platform, entry };
-  }
-  const release = await acquireInstallLock(`${installDir}.lock`, installed);
-  if (release) {
-    try {
-      if (!(await installed())) {
-        const archive = await downloadArchive(entry, options.cacheDir);
-        await installFromArchive(archive, entry, platform, installDir);
-        await fsp.rm(archive, { force: true });
-        await pruneCache(installDir, options.cacheDir);
+  } else {
+    const release = await acquireInstallLock(`${installDir}.lock`, installed);
+    if (release) {
+      try {
+        if (!(await installed())) {
+          const archive = await downloadArchive(entry, options.cacheDir);
+          await installFromArchive(archive, entry, platform, installDir);
+          await fsp.rm(archive, { force: true });
+          await pruneCache(installDir, options.cacheDir);
+        }
+      } finally {
+        await release();
       }
-    } finally {
-      await release();
     }
   }
+  await ensureExtension(entry);
   return { binaryPath, platform, entry };
 }
 
@@ -396,4 +406,5 @@ export async function clearCache(options: { cacheDir?: string } = {}): Promise<v
   await fsp.rm(path.join(dir, "browsers"), { recursive: true, force: true });
   await fsp.rm(path.join(dir, "downloads"), { recursive: true, force: true });
   await fsp.rm(path.join(dir, "tmp"), { recursive: true, force: true });
+  await fsp.rm(path.join(dir, "extensions"), { recursive: true, force: true });
 }
