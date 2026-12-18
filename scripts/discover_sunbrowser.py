@@ -42,7 +42,7 @@ def fetch_system(system: str, attempts: int = 3) -> list[dict]:
                 payload = json.load(resp)
             break
         except (urllib.error.URLError, TimeoutError, ValueError):
-            # A transient API failure must not block the release (and pause scheduled runs).
+            # A transient API failure must not block the release.
             if attempt == attempts - 1:
                 raise
             time.sleep(5 * (attempt + 1))

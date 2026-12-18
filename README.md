@@ -174,7 +174,7 @@ Use `--quick` to run only local checks.
   1. Discovers the newest SunBrowser build per platform and compares it with the bundled manifest.
   2. If a platform got a newer build, or the current package version is not yet on npm/PyPI, runs the unit tests and the full JS + Python detection suites on both platforms.
   3. On success: writes the tested manifest (with the observed `chrome_version`) into both packages, bumps the patch version, commits to `main`, tags `vX.Y.Z`, and publishes to npm and PyPI through trusted publishing (OIDC) for `release.yml`; no registry tokens are stored in the repository.
-  4. On failure: opens a `release-blocked` issue (or comments on the open one). Scheduled runs pause while it is open. Push a fix to `main` (or run the workflow manually); a run that passes publishes the release and closes the issue.
+  4. On failure: nothing is committed or published. Push a fix to `main` (or run the workflow manually); the next run that passes publishes the release.
 
   To release code changes without a new SunBrowser, run `python scripts/release.py set-version X.Y.Z` and push.
 - **`.github/workflows/ci.yml`**: unit tests, manifest/version consistency check, and quick local detection smoke on both platforms for pushes and PRs.

@@ -150,7 +150,7 @@ def registry_has(url: str, attempts: int = 3) -> bool:
             if exc.code < 500 or attempt == attempts - 1:
                 raise
         except (urllib.error.URLError, TimeoutError):
-            # A registry hiccup must not block the release (and pause scheduled runs).
+            # A registry hiccup must not block the release.
             if attempt == attempts - 1:
                 raise
         time.sleep(5 * (attempt + 1))
