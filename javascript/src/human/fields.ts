@@ -12,11 +12,11 @@
  * and where the correction is safe: never in number/email/password/tel/url.
  */
 
-export const TYPE_INTO = new Set(['', 'email', 'number', 'password', 'search', 'tel', 'text', 'url']);
-export const SET_VALUE = new Set(['color', 'date', 'time', 'datetime-local', 'month', 'range', 'week']);
-export const NO_MISTYPE = new Set(['number', 'email', 'password', 'tel', 'url']);
+const TYPE_INTO = new Set(['', 'email', 'number', 'password', 'search', 'tel', 'text', 'url']);
+const SET_VALUE = new Set(['color', 'date', 'time', 'datetime-local', 'month', 'range', 'week']);
+const NO_MISTYPE = new Set(['number', 'email', 'password', 'tel', 'url']);
 
-export const TYPE = 'type';
+const TYPE = 'type';
 export const SET = 'set';
 export const NOT_FILLABLE = 'reject';
 export type FieldKind = typeof TYPE | typeof SET | typeof NOT_FILLABLE;

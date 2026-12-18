@@ -74,7 +74,8 @@ WEBGL_PRESETS = json.loads(
       "MAX_VIEWPORT_DIMS": [
         16384,
         16384
-      ]
+      ],
+      "MAX_FRAGMENT_UNIFORM_VECTORS": 1024
     },
     "gpus": [
       {

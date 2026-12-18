@@ -11,7 +11,7 @@
     ]
   },
   "linux": {
-    "params": {"MAX_TEXTURE_SIZE": 16384, "MAX_CUBE_MAP_TEXTURE_SIZE": 16384, "MAX_RENDERBUFFER_SIZE": 16384, "MAX_VIEWPORT_DIMS": [16384, 16384]},
+    "params": {"MAX_TEXTURE_SIZE": 16384, "MAX_CUBE_MAP_TEXTURE_SIZE": 16384, "MAX_RENDERBUFFER_SIZE": 16384, "MAX_VIEWPORT_DIMS": [16384, 16384], "MAX_FRAGMENT_UNIFORM_VECTORS": 1024},
     "gpus": [
       {"vendor": "Google Inc. (Intel)", "renderer": "ANGLE (Intel, Mesa Intel(R) UHD Graphics 620 (KBL GT2), OpenGL 4.6)", "adapter": {"vendor": "intel", "architecture": "gen-9"}},
       {"vendor": "Google Inc. (Intel)", "renderer": "ANGLE (Intel, Mesa Intel(R) Xe Graphics (TGL GT2), OpenGL 4.6)", "adapter": {"vendor": "intel", "architecture": "gen-12lp"}}

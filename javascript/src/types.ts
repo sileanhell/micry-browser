@@ -4,6 +4,7 @@
 
 import type { BrowserContextOptions } from "playwright-core";
 import type { HumanConfig, HumanPreset } from "./human/config.js";
+import type { PlatformKey } from "./config.js";
 
 export interface ProxyObject {
   server: string;
@@ -41,8 +42,6 @@ export interface SunBrowserFingerprint {
   platform?: string;
   hardwareConcurrency?: number;
   deviceMemory?: number;
-  /** WebGL UNMASKED_VENDOR_WEBGL string. */
-  vendor?: string;
   /**
    * SunBrowser canvas noise seed. By default a random mark is generated per
    * profile or launch (persistent profiles store it across runs); an explicit
@@ -71,13 +70,13 @@ export interface SunBrowserFingerprint {
   automationControlled?: boolean;
   disableJsDebugger?: boolean;
   disableSavePassword?: boolean;
-  disableBackgroundMode?: boolean;
   doNotTrack?: boolean;
-  /** "disabled" disables WebRTC; an address spoofs WebRTC candidates. */
-  webrtc?: "disabled" | { address: string; localAddress?: string; allowScanPorts?: string };
+  /**
+   * WebRTC (default: "disabled"). "native" keeps the host's WebRTC; an address
+   * spoofs WebRTC candidates.
+   */
+  webrtc?: "disabled" | "native" | { address: string; localAddress?: string; allowScanPorts?: string };
   geolocation?: { latitude: number; longitude: number; accuracy?: number };
-  /** Extra Chrome extension paths to load alongside the default Google Docs Offline extension. */
-  extensions?: string[];
   /** Raw path to a cookies file for SunBrowser. */
   cookiesFile?: string;
   /** Raw path to a custom icon for SunBrowser. */
@@ -95,7 +94,7 @@ export interface LaunchOptions {
   proxy?: ProxyOption;
   /** Additional Chromium/SunBrowser CLI arguments. */
   args?: string[];
-  /** Chrome extension paths to load. */
+  /** Extra Chrome extension paths to load alongside the default Google Docs Offline extension. */
   extensionPaths?: string[];
   /**
    * Download and load the Google Docs Offline extension (default: true). When
@@ -103,7 +102,12 @@ export interface LaunchOptions {
    * warning is emitted. Set false to skip it.
    */
   googleDocsOffline?: boolean;
-  /** Include default stealth args/config (default: true). */
+  /**
+   * Apply the SunBrowser fingerprint (default: true). false launches SunBrowser
+   * with the host's fingerprint; fingerprint options (`fingerprint`, `screen`,
+   * `platform`, `hardwareConcurrency`, `deviceMemory`, `webrtc`, `geolocation`,
+   * `clientHints`) are then rejected.
+   */
   stealthArgs?: boolean;
   /** IANA timezone, e.g. "America/New_York". */
   timezone?: string;
@@ -119,11 +123,6 @@ export interface LaunchOptions {
   humanize?: boolean;
   humanPreset?: HumanPreset;
   humanConfig?: Partial<HumanConfig>;
-  /** Pin a SunBrowser kernel (e.g. "158"), release date, or Chrome version. */
-  browserVersion?: string;
-  /** Use another manifest instead of the one bundled with the package. */
-  manifestUrl?: string;
-  manifestPath?: string;
   /** Override cache directory. */
   cacheDir?: string;
   /** SunBrowser fingerprint settings. */
@@ -160,33 +159,26 @@ export interface LaunchPersistentContextOptions extends LaunchContextOptions {
 
 export interface BinaryInfo {
   /** Chrome version when known, otherwise the kernel major. */
-  version: string | null;
-  kernel: string | null;
-  release: string | null;
+  version: string;
+  kernel: string;
+  release: string;
   platform: string;
-  binaryPath: string | null;
+  binaryPath: string;
   installed: boolean;
-  cacheDir: string | null;
-  downloadUrl: string | null;
-  /** Manifest file or URL the entry was read from; "bundled" for the package's own. */
-  manifestSource: string;
+  /** Directory the build is installed in. */
+  installDir: string;
+  downloadUrl: string;
 }
 
 export interface ManifestPlatformEntry {
-  platform: string;
-  system: string;
   kernel: string;
   release: string;
   url: string;
   md5: string;
-  size?: string;
-  notes?: string;
+  /** Missing only in release candidates under test. */
   chrome_version?: string;
 }
 
 export interface Manifest {
-  schema: number;
-  source?: string;
-  updated_at?: string;
-  platforms: Record<string, ManifestPlatformEntry>;
+  platforms: Record<PlatformKey, ManifestPlatformEntry>;
 }

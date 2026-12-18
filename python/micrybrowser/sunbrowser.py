@@ -13,9 +13,11 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ._manifest import MANIFEST as BUNDLED_MANIFEST
 from ._webgl_presets import WEBGL_PRESETS
 from .config import SUNBROWSER_DISABLED_FEATURES, playwright_enabled_features
 from .default_extension import prepare_google_docs_offline
+from .download import build_chrome_version
 from .proxy import ProxyRelay, needs_relay, normalize_proxy
 
 _CUSTOM_ALPHABET = "hTy1bfRJz4nLPcBCO7WtmNIaGvVeul5Zo8kq32UxrYw_-0gsjp96SDFXQiEMKdHA"
@@ -183,7 +185,7 @@ def _write_stored(user_data_dir: str | os.PathLike[str], fingerprint: dict[str, 
 def resolve_fingerprint(
     fingerprint: dict[str, Any] | None = None,
     platform_key: str | None = None,
-    chrome_version: str = "158.0.0.0",
+    chrome_version: str | None = None,
     user_data_dir: str | os.PathLike[str] | None = None,
     *,
     screen: Any = None,
@@ -193,13 +195,14 @@ def resolve_fingerprint(
     webrtc: Any = None,
     geolocation: Any = None,
     client_hints: dict[str, Any] | None = None,
-    extensions: list[str] | None = None,
 ) -> dict[str, Any]:
     if platform_key is None:
         from .config import get_platform_key
 
         platform_key = get_platform_key()
     defaults = _platform_defaults(platform_key)
+    if chrome_version is None:
+        chrome_version = build_chrome_version(BUNDLED_MANIFEST["platforms"][platform_key])
     stored = _read_stored(user_data_dir)
     explicit = fingerprint or {}
     fp: dict[str, Any] = {**stored, **explicit}
@@ -286,7 +289,6 @@ def resolve_fingerprint(
         "platform": platform_string,
         "hardware_concurrency": hw,
         "device_memory": mem,
-        "vendor": fp.get("vendor"),
         "canvas_mark": canvas_mark,
         "webgl_mark": webgl_mark,
         "audio_fp": audio_fp,
@@ -300,11 +302,9 @@ def resolve_fingerprint(
         "webgl": webgl,
         "cookies_file": fp.get("cookies_file"),
         "custom_icon": fp.get("custom_icon"),
-        "extensions": list(extensions or []) + list(fp.get("extensions") or []),
         "automation_controlled": fp.get("automation_controlled"),
         "disable_js_debugger": fp.get("disable_js_debugger"),
         "disable_save_password": fp.get("disable_save_password"),
-        "disable_background_mode": fp.get("disable_background_mode"),
         "do_not_track": fp.get("do_not_track"),
     }
     if user_data_dir:
@@ -316,7 +316,6 @@ def resolve_fingerprint(
                 "platform": platform_string,
                 "hardware_concurrency": hw,
                 "device_memory": mem,
-                "vendor": fp.get("vendor"),
                 "canvas_mark": canvas_mark,
                 "webgl_mark": webgl_mark,
                 "webgl": webgl or "native",
@@ -375,6 +374,19 @@ def merge_args(base: list[str], overrides: list[str]) -> list[str]:
     return list(merged.values())
 
 
+def _linux_has_audio() -> bool:
+    """Chromium on Linux lists media devices through PulseAudio/PipeWire or ALSA."""
+    if os.environ.get("PULSE_SERVER"):
+        return True
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR")
+    if runtime_dir and any(Path(runtime_dir, name).exists() for name in ("pulse/native", "pipewire-0")):
+        return True
+    try:
+        return any(name.startswith("pcm") for name in os.listdir("/dev/snd"))
+    except OSError:
+        return False
+
+
 def create_sunbrowser_plan(
     *,
     platform_key: str,
@@ -405,19 +417,31 @@ def create_sunbrowser_plan(
     langs = resolve_languages(locale, languages)
     locale_value = locale or langs[0] or "en-US"
     now = int(start_time if start_time is not None else time.time())
-    fp = resolve_fingerprint(
-        fingerprint=fingerprint,
-        platform_key=platform_key,
-        chrome_version=chrome_version,
-        user_data_dir=user_data_dir,
-        screen=screen,
-        platform=platform,
-        hardware_concurrency=hardware_concurrency,
-        device_memory=device_memory,
-        webrtc=webrtc,
-        geolocation=geolocation,
-        client_hints=client_hints,
-        extensions=extension_paths,
+    fingerprint_options = {
+        "fingerprint": fingerprint,
+        "screen": screen,
+        "platform": platform,
+        "hardware_concurrency": hardware_concurrency,
+        "device_memory": device_memory,
+        "webrtc": webrtc,
+        "geolocation": geolocation,
+        "client_hints": client_hints,
+    }
+    if not stealth_args:
+        given = [name for name, value in fingerprint_options.items() if value is not None]
+        if given:
+            raise ValueError(
+                f"stealth_args=False launches SunBrowser without a fingerprint; remove {', '.join(given)}"
+            )
+    fp = (
+        resolve_fingerprint(
+            platform_key=platform_key,
+            chrome_version=chrome_version,
+            user_data_dir=user_data_dir,
+            **fingerprint_options,
+        )
+        if stealth_args
+        else None
     )
     normalized_proxy = normalize_proxy(proxy)
     base_args = [
@@ -429,18 +453,17 @@ def create_sunbrowser_plan(
     ]
     # Google Docs Offline is part of the default profile; it is skipped with a
     # warning when the Chrome Web Store is unreachable.
-    extensions = list(fp["extensions"])
+    extensions = list(extension_paths or [])
     if google_docs_offline:
         google_docs = prepare_google_docs_offline(chrome_version, cache_dir)
         if google_docs:
             extensions.insert(0, google_docs)
-    fp["extensions"] = extensions
     if extensions:
         ext_value = ",".join(str(Path(p).resolve()) for p in extensions)
         base_args.extend([f"--load-extension={ext_value}", f"--disable-extensions-except={ext_value}"])
 
     cleanup: Any = lambda: None  # noqa: E731
-    if stealth_args:
+    if fp is not None:
         extended: dict[str, Any] = {
             "UserId": fp["user_id"],
             "Langs": ",".join(langs),
@@ -455,14 +478,13 @@ def create_sunbrowser_plan(
             "ClientRectFp": fp["client_rect_fp"],
             "StartTime": now,
             **({"TimeZone": timezone} if timezone else {}),
-            **({"Vendor": fp["vendor"]} if fp["vendor"] else {}),
             **({"WebGLFP": fp["webgl_fp"]} if fp["webgl_fp"] else {}),
             **({"CookiesFile": fp["cookies_file"]} if fp["cookies_file"] else {}),
             **({"CustomIcon": fp["custom_icon"]} if fp["custom_icon"] else {}),
             **({"EnableDoNotTrack": True} if fp["do_not_track"] else {}),
-            **({"DisableBackgroundMode": True} if fp["disable_background_mode"] else {}),
             **({"DisableSavePassword": True} if fp["disable_save_password"] else {}),
         }
+        # "native" keeps the host's WebRTC: neither branch applies.
         if not fp["webrtc"] or fp["webrtc"] == "disabled":
             extended["DisableWebRTC"] = True
         elif isinstance(fp["webrtc"], dict):
@@ -526,11 +548,8 @@ def create_sunbrowser_plan(
             cleanup()
             raise
 
-        ua = user_agent or build_user_agent(platform_key, chrome_version)
         base_args.extend(
             [
-                f"--user-agent={ua}",
-                f"--lang={locale_value}",
                 f"--window-size={fp['screen'][0]},{fp['screen'][1]}",
                 f"--protected-userid={fp['user_id']}",
                 f"--protected-screensize={fp['screen'][0]},{fp['screen'][1]}",
@@ -543,11 +562,23 @@ def create_sunbrowser_plan(
                 f"--protected-clientrectfp={fp['client_rect_fp']}",
             ]
         )
-        if fp["vendor"]:
-            base_args.append(f"--protected-vendor={fp['vendor']}")
         base_args.append(f"--extended-parameters={custom_base64_encode(json.dumps(extended))}")
         if not headless or platform_key.startswith("windows"):
             base_args.append("--ignore-gpu-blocklist")
+        if not platform_key.startswith("windows"):
+            # A Linux server lacks what a desktop with the reported GPU exposes: without an
+            # audio stack Chromium lists no media devices, and without a GPU it offers no
+            # WebGPU adapter (SwiftShader stands in, reported as the preset GPU).
+            if not _linux_has_audio():
+                base_args.append("--use-fake-device-for-media-stream")
+            if fp["webgl"] or fp["webgl_fp"]:
+                base_args.append("--enable-unsafe-webgpu")
+    # Plain Chromium switches: applied without the fingerprint too when asked for.
+    ua = user_agent or (build_user_agent(platform_key, chrome_version) if fp is not None else None)
+    if ua:
+        base_args.append(f"--user-agent={ua}")
+    if fp is not None or locale or languages:
+        base_args.append(f"--lang={locale_value}")
 
     proxy_args: list[str] = []
     if normalized_proxy:
@@ -578,4 +609,7 @@ def create_sunbrowser_plan(
         env["REFUSE_JS_DEBUGGER"] = "true"
     if timezone:
         env["TZ"] = timezone
-    return {"args": final_args, "env": env, "cleanup": cleanup, "fingerprint": fp}
+    if not platform_key.startswith("windows"):
+        # Chromium on Linux takes its UI and Intl locale from the environment, not --lang.
+        env["LANGUAGE"] = locale_value.replace("-", "_")
+    return {"args": final_args, "env": env, "cleanup": cleanup, "extensions": extensions}

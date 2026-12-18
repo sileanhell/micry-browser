@@ -11,7 +11,8 @@ export {
   humanizeBrowser,
 } from "./playwright.js";
 
-export { ensureBinary, binaryInfo, clearCache, loadManifest, selectEntry, resolveBinary } from "./download.js";
+export { BinaryVerificationError, ensureBinary, binaryInfo, clearCache, resolveBinary } from "./download.js";
+export { getPlatformKey } from "./config.js";
 
 export {
   customBase64Encode,
@@ -30,7 +31,6 @@ export type {
   LaunchContextOptions,
   LaunchPersistentContextOptions,
   BinaryInfo,
-  Manifest,
   ManifestPlatformEntry,
   ProxyObject,
   ProxyOption,

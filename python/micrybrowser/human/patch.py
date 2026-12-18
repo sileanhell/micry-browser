@@ -64,17 +64,11 @@ def _human_for(kind: str, wrapper: Any) -> Optional[Human]:
     return getattr(page, "_cloak_human", None) if page is not None else None
 
 
-# Oldest Playwright whose client internals the engine relies on
-# (Frame._timeout, ElementHandle._frame; both added in 1.53).
-MIN_PLAYWRIGHT = (1, 53)
-
-
 def _assigns_attr(func: Any, name: str) -> bool:
     """Whether ``func`` stores ``self.<name>``, read from its bytecode."""
     # Only a plain Python function has bytecode to read. A compiled Playwright
     # (e.g. built with Nuitka) exposes a placeholder ``__code__`` whose ``co_names``
-    # says nothing about the source, so it is left to the version check instead
-    # of being reported as missing the attribute.
+    # says nothing about the source, so it is not reported as missing the attribute.
     if type(func) is not types.FunctionType:
         return True
     return name in func.__code__.co_names
@@ -89,7 +83,6 @@ def _check_playwright() -> None:
         installed = version("playwright")
     except PackageNotFoundError:  # pragma: no cover - vendored / editable installs
         installed = "unknown"
-    parts = tuple(int(x) for x in installed.split(".")[:2] if x.isdigit())
     try:  # playwright >= 1.65
         from playwright._impl.element_handle import ElementHandle
         from playwright._impl.frame import Frame
@@ -100,12 +93,10 @@ def _check_playwright() -> None:
     missing = [n for n, ok in (("Frame._timeout", hasattr(Frame, "_timeout")),
                                ("ElementHandle._frame", _assigns_attr(ElementHandle.__init__, "_frame")))
                if not ok]
-    if (len(parts) == 2 and parts < MIN_PLAYWRIGHT) or missing:
+    if missing:
         raise RuntimeError(
-            f"micrybrowser humanize requires playwright>={'.'.join(map(str, MIN_PLAYWRIGHT))} "
-            f"(installed: {installed}"
-            + (f"; missing internals: {', '.join(missing)}" if missing else "")
-            + "). Upgrade with: pip install -U playwright"
+            f"micrybrowser humanize cannot drive this Playwright (installed: {installed}; "
+            f"missing internals: {', '.join(missing)}). Upgrade with: pip install -U playwright"
         )
 
 
@@ -298,19 +289,19 @@ def _in_action(kind: str, name: str, handler: Handler) -> Handler:
 
 
 async def _mouse_move(h: Human, impl: Any, a: dict) -> None:
-    await h.mouse_move(a["x"], a["y"], a.get("steps"))
+    await h.mouse_move(a["x"], a["y"], a.get("steps"), a["human_config"])
 
 
 async def _mouse_click(h: Human, impl: Any, a: dict) -> None:
-    await h.mouse_click(a["x"], a["y"], a.get("delay"), a.get("button"), a.get("click_count"))
+    await h.mouse_click(a["x"], a["y"], a.get("delay"), a.get("button"), a.get("click_count"), a["human_config"])
 
 
 async def _mouse_dblclick(h: Human, impl: Any, a: dict) -> None:
-    await h.mouse_click(a["x"], a["y"], a.get("delay"), a.get("button"), 2)
+    await h.mouse_click(a["x"], a["y"], a.get("delay"), a.get("button"), 2, a["human_config"])
 
 
 async def _keyboard_type(h: Human, impl: Any, a: dict) -> None:
-    await h.keyboard_type(a["text"], a.get("delay"))
+    await h.keyboard_type(a["text"], a.get("delay"), a["human_config"])
 
 
 _INPUT_HANDLERS: Dict[str, Dict[str, Handler]] = {
@@ -391,7 +382,7 @@ class _Originals:
     """``page._original``: raw, un-humanized Playwright calls for this page."""
 
     _PAGE = ("click", "type", "fill", "hover", "dblclick", "select_option", "check", "uncheck",
-             "press", "tap", "focus", "set_checked", "drag_and_drop", "goto",
+             "press", "tap", "focus", "set_checked", "drag_and_drop",
              "input_value", "text_content", "inner_text", "inner_html", "get_attribute",
              "dispatch_event")
 
@@ -467,8 +458,7 @@ def patch_browser(browser: Any, cfg: HumanConfig) -> None:
 
     def new_page(*args: Any, **kwargs: Any) -> Any:
         page = orig_new_page(*args, **kwargs)
-        if not hasattr(page, "_original"):
-            patch_page(page, cfg, CursorState())
+        patch_context(page.context, cfg)
         return page
 
     browser.new_context = new_context
@@ -504,8 +494,7 @@ def patch_browser_async(browser: Any, cfg: HumanConfig) -> None:
 
     async def new_page(*args: Any, **kwargs: Any) -> Any:
         page = await orig_new_page(*args, **kwargs)
-        if not hasattr(page, "_original"):
-            patch_page_async(page, cfg, CursorState())
+        patch_context_async(page.context, cfg)
         return page
 
     browser.new_context = new_context

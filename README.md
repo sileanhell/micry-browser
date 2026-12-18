@@ -30,9 +30,8 @@ const browser = await launch();
 //   humanize: true,                 // human-like mouse, keyboard, scroll
 //   cdpMask: true,                  // hide CDP console/debugger signals
 //   googleDocsOffline: true,        // Google Docs Offline extension (skipped with a warning if the download fails)
-//   stealthArgs: true,              // default anti-detect args
+//   stealthArgs: true,              // SunBrowser fingerprint; false = host fingerprint, fingerprint options rejected
 //   args: [],                       // extra Chromium args
-//   browserVersion: "158",          // pin SunBrowser kernel
 //   fingerprint: {                  // random when omitted
 //     userId: "seed",               // seed for canvas/webgl/audio; set it to keep the fingerprint stable
 //     screen: [1920, 1080],         // screen resolution
@@ -41,7 +40,7 @@ const browser = await launch();
 //     deviceMemory: 8,              // RAM, GB
 //     canvasMark: "seed-a",         // canvas noise ("" disables)
 //     webgl: "native",              // GPU: { vendor, renderer } or "native"
-//     webrtc: "disabled",           // or { address, localAddress }
+//     webrtc: "disabled",           // default; "native" or { address, localAddress }
 //     geolocation: { latitude: 0, longitude: 0, accuracy: 10 },
 //   },
 // });
@@ -79,9 +78,8 @@ browser = launch()
 #     humanize=True,                    # human-like mouse, keyboard, scroll
 #     cdp_mask=True,                    # hide CDP console/debugger signals
 #     google_docs_offline=True,         # Google Docs Offline extension (skipped with a warning if the download fails)
-#     stealth_args=True,                # default anti-detect args
+#     stealth_args=True,                # SunBrowser fingerprint; False = host fingerprint, fingerprint options rejected
 #     args=[],                          # extra Chromium args
-#     browser_version="158",            # pin SunBrowser kernel
 #     fingerprint={                     # random when omitted
 #         "user_id": "seed",            # seed for canvas/webgl/audio; set it to keep the fingerprint stable
 #         "screen": [1920, 1080],       # screen resolution
@@ -90,7 +88,7 @@ browser = launch()
 #         "device_memory": 8,           # RAM, GB
 #         "canvas_mark": "seed-a",      # canvas noise ("" disables)
 #         "webgl": "native",            # GPU: {"vendor", "renderer"} or "native"
-#         "webrtc": "disabled",         # or {"address", "local_address"}
+#         "webrtc": "disabled",         # default; "native" or {"address", "local_address"}
 #         "geolocation": {"latitude": 0, "longitude": 0, "accuracy": 10},
 #     },
 # )

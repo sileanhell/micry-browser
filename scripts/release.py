@@ -13,6 +13,9 @@ Subcommands:
     plan --candidate candidate.json
         Merge newer discovered builds into the packaged manifest and emit the
         manifest to test plus what to publish (GitHub step outputs).
+    stage --manifest test-manifest.json
+        Write the manifest to test into both packages: the packages run only the
+        SunBrowser builds of their own manifest.
     apply --manifest test-manifest.json --chrome-version PLATFORM=VERSION... --version X.Y.Z
         Write the tested manifest (Chrome versions observed by the detection
         suites) into both packages and set the new version.
@@ -207,6 +210,10 @@ def plan(candidate_path: Path) -> None:
     )
 
 
+def stage(manifest_path: Path) -> None:
+    write_manifests(load_json(manifest_path))
+
+
 def apply(manifest_path: Path, chrome_versions: dict[str, str], version: str) -> None:
     manifest = load_json(manifest_path)
     failures: list[str] = []
@@ -232,6 +239,8 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("check")
     plan_parser = commands.add_parser("plan")
     plan_parser.add_argument("--candidate", required=True, type=Path)
+    stage_parser = commands.add_parser("stage")
+    stage_parser.add_argument("--manifest", required=True, type=Path)
     apply_parser = commands.add_parser("apply")
     apply_parser.add_argument("--manifest", required=True, type=Path)
     apply_parser.add_argument(
@@ -247,6 +256,8 @@ def main(argv: list[str] | None = None) -> int:
         print(check())
     elif args.command == "plan":
         plan(args.candidate)
+    elif args.command == "stage":
+        stage(args.manifest)
     elif args.command == "apply":
         chrome_versions = dict(item.split("=", 1) for item in args.chrome_version)
         apply(args.manifest, chrome_versions, args.version)

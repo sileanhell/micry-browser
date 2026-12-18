@@ -1,6 +1,6 @@
 {
   "name": "micrybrowser",
-  "version": "0.1.6",
+  "version": "0.2.0",
   "description": "Stealth browser wrapper around AdsPower SunBrowser for Playwright; each release pins a tested SunBrowser build.",
   "type": "module",
   "main": "./dist/index.js",

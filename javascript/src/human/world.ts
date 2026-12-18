@@ -23,15 +23,13 @@ export { HELPERS };
 
 let decodedSource: string | null = null;
 
-export class StealthWorldError extends Error {
+class StealthWorldError extends Error {
   constructor(message: string) { super(message); this.name = 'StealthWorldError'; }
 }
 
 export class StaleElement extends Error {
   constructor() { super('element is not attached to the DOM'); this.name = 'StaleElement'; }
 }
-
-export const DEBUG = /\bmicrybrowser\b/.test(process.env.DEBUG ?? '');
 
 /** A browser call got no answer within the action's timeout: the page stopped
  * answering, e.g. an onchange running a synchronous XHR (#619). Every catch that
@@ -66,7 +64,7 @@ export async function bounded<T>(call: Promise<T>): Promise<T> {
     clearTimeout(timer);
   }
   // Abandoned: an answer that still comes arrives after the action gave up.
-  call.catch((e) => { if (DEBUG) console.debug(`[micrybrowser] browser call failed after the page stalled: ${e}`); });
+  call.catch(() => {});
   // The action already failed and is unwinding: this cleanup call was sent;
   // nothing waits for it, and every release in a cleanup loop still goes out.
   if (act.stalled) return undefined as T;
@@ -129,7 +127,7 @@ function findNode(tree: any, cdpId: string): any {
  * their position within that group. The name is not part of the key: page JS
  * can set window.name, which CDP reports but Playwright never refreshes.
  */
-export function matchChild(frame: Frame, parent: Frame, kids: any[]): string | null {
+function matchChild(frame: Frame, parent: Frame, kids: any[]): string | null {
   const keyPw = (f: Frame) => f.url();
   const keyCdp = (k: any) => (k.url ?? '') + (k.urlFragment ?? '');
   const want = keyPw(frame);

@@ -13,7 +13,6 @@ import type { Manifest } from "./types.js";
  * disk) so bundlers and single-file executables (bun build --compile) carry it.
  */
 export const BUNDLED_MANIFEST: Manifest = bundledManifest;
-export const MANIFEST_TIMEOUT_MS = 15000;
 /** Abort a download that receives no data for this long (the total time is unbounded). */
 export const DOWNLOAD_IDLE_TIMEOUT_MS = 60_000;
 
@@ -69,8 +68,6 @@ const PLATFORM_MAP: Record<string, PlatformKey> = {
 };
 
 export function getPlatformKey(platform = process.platform, arch = process.arch): PlatformKey {
-  const override = process.env.MICRYBROWSER_PLATFORM as PlatformKey | undefined;
-  if (override && Object.values(PLATFORM_MAP).includes(override)) return override;
   const key = PLATFORM_MAP[`${platform}-${arch}`];
   if (!key) {
     throw new Error(
@@ -79,15 +76,6 @@ export function getPlatformKey(platform = process.platform, arch = process.arch)
     );
   }
   return key;
-}
-
-export function getManifestUrl(options?: { manifestUrl?: string }): string | undefined {
-  return options?.manifestUrl || process.env.MICRYBROWSER_MANIFEST_URL || undefined;
-}
-
-export function getManifestPath(options?: { manifestPath?: string }): string | undefined {
-  const value = options?.manifestPath || process.env.MICRYBROWSER_MANIFEST_PATH;
-  return value || undefined;
 }
 
 // Runtimes whose own binary is process.execPath when a script runs (node app.js, bun app.ts).
@@ -130,19 +118,4 @@ export function getExecutableRelativePath(platform: PlatformKey): string {
 
 export function getExecutablePath(dir: string, platform: PlatformKey): string {
   return path.join(dir, getExecutableRelativePath(platform));
-}
-
-export function getLocalBinaryOverride(): string | undefined {
-  return process.env.MICRYBROWSER_BINARY_PATH || undefined;
-}
-
-export function normalizeRequestedVersion(version?: string): string | undefined {
-  const raw = version ?? process.env.MICRYBROWSER_VERSION;
-  if (raw == null) return undefined;
-  const value = raw.trim();
-  return value || undefined;
-}
-
-export function readJsonFile<T>(file: string): T {
-  return JSON.parse(fs.readFileSync(file, "utf-8")) as T;
 }

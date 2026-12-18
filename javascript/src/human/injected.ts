@@ -35,7 +35,7 @@ function libDirs(): string[] {
 }
 
 /** The JS string literal starting at `text[start]` (quotes included). */
-export function readLiteral(text: string, start: number): string {
+function readLiteral(text: string, start: number): string {
   const quote = text[start];
   let i = start + 1;
   while (text[i] !== quote) i += text[i] === '\\' ? 2 : 1;

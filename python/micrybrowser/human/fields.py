@@ -4,8 +4,8 @@ Mirrors Playwright's ``InjectedScript.fill`` rules (playwright-core 1.63) so
 the humanize layer accepts and rejects the same targets Playwright does:
 
 * text-like inputs are *typed into* key by key;
-* value inputs (date, range, color, ...) get their value *set*, like
-  Playwright, because a human does not type into a date picker either;
+* value inputs (date, range, ...) are operated through their native widget
+  the way a person does it (segments + keyboard, slider click + arrows);
 * everything else (checkbox, file, hidden, radio, ...) cannot be filled.
 
 Mistypes are only simulated where a human plausibly makes and corrects them
@@ -14,6 +14,7 @@ and where the correction is safe: never in number/email/password/tel/url.
 
 from __future__ import annotations
 
+import re as _re
 from typing import Optional
 
 # Playwright: kInputTypesToTypeInto
@@ -25,7 +26,7 @@ SET_VALUE = frozenset({"color", "date", "time", "datetime-local", "month", "rang
 NO_MISTYPE = frozenset({"number", "email", "password", "tel", "url"})
 
 TYPE = "type"            # type key by key
-SET = "set"              # set value directly
+SET = "set"              # operate the native widget (date segments, slider)
 NOT_FILLABLE = "reject"  # raise like Playwright
 
 
@@ -68,14 +69,19 @@ def normalize_set_value(input_type: str, value: str) -> str:
     return value
 
 
+# Strings JavaScript's Number() parses (after trimming); "" is 0.
+_JS_NUMBER = _re.compile(
+    r"(?:[+-]?(?:Infinity|(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)"
+    r"|0[xX][0-9a-fA-F]+|0[oO][0-7]+|0[bB][01]+)?"
+)
+
+
 def validate_number(value: str) -> str:
-    """Playwright rejects non-numeric text for ``input[type=number]``."""
+    """Playwright rejects non-numeric text for ``input[type=number]``
+    (``isNaN(Number(value))``)."""
     v = value.strip()
-    try:
-        float(v)
-    except ValueError:
-        if v not in ("",):
-            raise FieldKindError("Cannot type text into input[type=number]") from None
+    if not _JS_NUMBER.fullmatch(v):
+        raise FieldKindError("Cannot type text into input[type=number]")
     return v
 
 
@@ -88,8 +94,6 @@ def not_fillable_message(tag: str, input_type: Optional[str]) -> str:
 # ---------------------------------------------------------------------------
 # Native date/time editors
 # ---------------------------------------------------------------------------
-
-import re as _re
 
 _DT_PATTERNS = {
     "date": r"(?P<year>\d{4,6})-(?P<month>\d{2})-(?P<day>\d{2})",

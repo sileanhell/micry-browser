@@ -178,7 +178,6 @@ export interface ResolvedFingerprint {
   platform: string;
   hardwareConcurrency: number;
   deviceMemory: number;
-  vendor?: string;
   canvasMark: string;
   webglMark: string;
   audioFp: number;
@@ -193,11 +192,9 @@ export interface ResolvedFingerprint {
   webgl?: WebGLGpu;
   cookiesFile?: string;
   customIcon?: string;
-  extensions: string[];
   automationControlled?: boolean;
   disableJsDebugger?: boolean;
   disableSavePassword?: boolean;
-  disableBackgroundMode?: boolean;
   doNotTrack?: boolean;
 }
 
@@ -314,7 +311,6 @@ export function resolveFingerprint(
     platform: platformString,
     hardwareConcurrency,
     deviceMemory,
-    vendor: fp.vendor,
     canvasMark,
     webglMark,
     audioFp,
@@ -328,11 +324,9 @@ export function resolveFingerprint(
     webgl,
     cookiesFile: fp.cookiesFile,
     customIcon: fp.customIcon,
-    extensions: [...(options.extensionPaths ?? []), ...(fp.extensions ?? [])],
     automationControlled: fp.automationControlled,
     disableJsDebugger: fp.disableJsDebugger,
     disableSavePassword: fp.disableSavePassword,
-    disableBackgroundMode: fp.disableBackgroundMode,
     doNotTrack: fp.doNotTrack,
   };
 
@@ -343,7 +337,6 @@ export function resolveFingerprint(
       platform: platformString,
       hardwareConcurrency,
       deviceMemory,
-      vendor: fp.vendor,
       canvasMark,
       webglMark,
       webgl: webgl ?? "native",
@@ -358,7 +351,7 @@ export interface SunBrowserPlan {
   args: string[];
   env: Record<string, string | undefined>;
   cleanup: () => Promise<void>;
-  fingerprint: ResolvedFingerprint;
+  extensions: string[];
 }
 
 export interface PlanInput {
@@ -368,6 +361,18 @@ export interface PlanInput {
   headless: boolean;
   userDataDir?: string;
 }
+
+/** Launch options that set the SunBrowser fingerprint; they need `stealthArgs`. */
+const FINGERPRINT_OPTIONS = [
+  "fingerprint",
+  "screen",
+  "platform",
+  "hardwareConcurrency",
+  "deviceMemory",
+  "webrtc",
+  "geolocation",
+  "clientHints",
+] as const satisfies readonly (keyof LaunchOptions)[];
 
 // Chromium honours only the last occurrence of a switch, so caller-supplied
 // feature lists are combined with ours instead of replacing them. A feature the
@@ -413,6 +418,20 @@ export function mergeArgs(base: string[], overrides: string[]): string[] {
   return [...map.values()];
 }
 
+/** Chromium on Linux lists media devices through PulseAudio/PipeWire or ALSA. */
+function linuxHasAudio(): boolean {
+  const runtimeDir = process.env.XDG_RUNTIME_DIR;
+  if (process.env.PULSE_SERVER) return true;
+  if (runtimeDir && ["pulse/native", "pipewire-0"].some((name) => fs.existsSync(path.join(runtimeDir, name)))) {
+    return true;
+  }
+  try {
+    return fs.readdirSync("/dev/snd").some((name) => name.startsWith("pcm"));
+  } catch {
+    return false;
+  }
+}
+
 export async function createSunBrowserPlan(input: PlanInput): Promise<SunBrowserPlan> {
   const { options, platform, chromeVersion, headless, userDataDir } = input;
   const languages = resolveLanguages(options);
@@ -422,7 +441,13 @@ export async function createSunBrowserPlan(input: PlanInput): Promise<SunBrowser
   const cdpMask = options.cdpMask !== false;
   const now = options.startTime ?? Math.floor(Date.now() / 1000);
 
-  const fp = resolveFingerprint(options, platform, chromeVersion, userDataDir);
+  if (!stealth) {
+    const given = FINGERPRINT_OPTIONS.filter((key) => options[key] !== undefined);
+    if (given.length) {
+      throw new Error(`stealthArgs: false launches SunBrowser without a fingerprint; remove ${given.join(", ")}`);
+    }
+  }
+  const fp = stealth ? resolveFingerprint(options, platform, chromeVersion, userDataDir) : null;
   const proxy = normalizeProxy(options.proxy);
 
   const baseArgs: string[] = [
@@ -435,19 +460,18 @@ export async function createSunBrowserPlan(input: PlanInput): Promise<SunBrowser
 
   // Google Docs Offline is part of the default profile; it is skipped with a
   // warning when the Chrome Web Store is unreachable.
-  const extensions = [...fp.extensions];
+  const extensions = [...(options.extensionPaths ?? [])];
   if (options.googleDocsOffline !== false) {
     const googleDocs = await prepareGoogleDocsOffline({ cacheDir: options.cacheDir, chromeVersion });
     if (googleDocs) extensions.unshift(googleDocs);
   }
-  fp.extensions = extensions;
   if (extensions.length) {
     const ext = extensions.map((p) => path.resolve(p)).join(",");
     baseArgs.push(`--load-extension=${ext}`, `--disable-extensions-except=${ext}`);
   }
 
   let cleanup = async (): Promise<void> => {};
-  if (stealth) {
+  if (fp) {
     const extendedParams: Record<string, unknown> = {
       UserId: fp.userId,
       Langs: languages.join(","),
@@ -462,26 +486,26 @@ export async function createSunBrowserPlan(input: PlanInput): Promise<SunBrowser
       ClientRectFp: fp.clientRectFp,
       StartTime: now,
       ...(timezone ? { TimeZone: timezone } : {}),
-      ...(fp.vendor ? { Vendor: fp.vendor } : {}),
       ...(fp.webglFp ? { WebGLFP: fp.webglFp } : {}),
       ...(fp.cookiesFile ? { CookiesFile: fp.cookiesFile } : {}),
       ...(fp.customIcon ? { CustomIcon: fp.customIcon } : {}),
       ...(fp.doNotTrack ? { EnableDoNotTrack: true } : {}),
-      ...(fp.disableBackgroundMode ? { DisableBackgroundMode: true } : {}),
       ...(fp.disableSavePassword ? { DisableSavePassword: true } : {}),
-      ...(!fp.webrtc || fp.webrtc === "disabled"
-        ? { DisableWebRTC: true }
-        : {
-            WebRTCAddress: fp.webrtc.address,
-            ...(fp.webrtc.localAddress ? { WebRTCLocalAddress: fp.webrtc.localAddress } : {}),
-            ...(fp.webrtc.allowScanPorts !== undefined ? { AllowScanPorts: fp.webrtc.allowScanPorts } : {}),
-          }),
+      ...(fp.webrtc === "native"
+        ? {}
+        : !fp.webrtc || fp.webrtc === "disabled"
+          ? { DisableWebRTC: true }
+          : {
+              WebRTCAddress: fp.webrtc.address,
+              ...(fp.webrtc.localAddress ? { WebRTCLocalAddress: fp.webrtc.localAddress } : {}),
+              ...(fp.webrtc.allowScanPorts !== undefined ? { AllowScanPorts: fp.webrtc.allowScanPorts } : {}),
+            }),
       ...(fp.geolocation
         ? {
             Geoposition: `${fp.geolocation.latitude},${fp.geolocation.longitude},${fp.geolocation.accuracy ?? 100}`,
           }
         : {}),
-      ...(fp.extendedParams ?? {}),
+      ...fp.extendedParams,
     };
 
     // AdsPower mirrors sunBrowserParams into StaticConfig (except a small set);
@@ -507,7 +531,7 @@ export async function createSunBrowserPlan(input: PlanInput): Promise<SunBrowser
       ...(timezone ? { TimeZone: timezone } : {}),
       ...(cdpMask || fp.disableJsDebugger ? { DisableJsDebugger: fp.disableJsDebugger ?? true } : {}),
       ...(fp.automationControlled !== undefined ? { AutomationControlled: fp.automationControlled } : {}),
-      ...(fp.staticConfig ?? {}),
+      ...fp.staticConfig,
     };
 
     const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "micrybrowser-"));
@@ -534,10 +558,7 @@ export async function createSunBrowserPlan(input: PlanInput): Promise<SunBrowser
       await cleanup();
       throw err;
     }
-    const ua = options.userAgent ?? buildUserAgent(platform, chromeVersion);
     baseArgs.push(
-      `--user-agent=${ua}`,
-      `--lang=${locale}`,
       `--window-size=${fp.screen[0]},${fp.screen[1]}`,
       `--protected-userid=${fp.userId}`,
       `--protected-screensize=${fp.screen[0]},${fp.screen[1]}`,
@@ -548,13 +569,23 @@ export async function createSunBrowserPlan(input: PlanInput): Promise<SunBrowser
       `--protected-webglmark=${fp.webglMark}`,
       `--protected-audiofp=${fp.audioFp}`,
       `--protected-clientrectfp=${fp.clientRectFp}`,
-      ...(fp.vendor ? [`--protected-vendor=${fp.vendor}`] : []),
       `--extended-parameters=${customBase64Encode(JSON.stringify(extendedParams))}`
     );
     if (!headless || platform.startsWith("windows")) {
       baseArgs.push("--ignore-gpu-blocklist");
     }
+    if (!platform.startsWith("windows")) {
+      // A Linux server lacks what a desktop with the reported GPU exposes: without an
+      // audio stack Chromium lists no media devices, and without a GPU it offers no
+      // WebGPU adapter (SwiftShader stands in, reported as the preset GPU).
+      if (!linuxHasAudio()) baseArgs.push("--use-fake-device-for-media-stream");
+      if (fp.webgl || fp.webglFp) baseArgs.push("--enable-unsafe-webgpu");
+    }
   }
+  // Plain Chromium switches: applied without the fingerprint too when asked for.
+  const ua = options.userAgent ?? (fp ? buildUserAgent(platform, chromeVersion) : undefined);
+  if (ua) baseArgs.push(`--user-agent=${ua}`);
+  if (fp || options.locale || options.languages?.length) baseArgs.push(`--lang=${locale}`);
 
   const proxyArgs: string[] = [];
   if (proxy) {
@@ -583,7 +614,9 @@ export async function createSunBrowserPlan(input: PlanInput): Promise<SunBrowser
     ...process.env,
     ...(cdpMask ? { DISABLE_CONSOLE_OUT: "true", REFUSE_JS_DEBUGGER: "true" } : {}),
     ...(timezone ? { TZ: timezone } : {}),
+    // Chromium on Linux takes its UI and Intl locale from the environment, not --lang.
+    ...(platform.startsWith("windows") ? {} : { LANGUAGE: locale.replace(/-/g, "_") }),
   };
 
-  return { args, env, cleanup, fingerprint: fp };
+  return { args, env, cleanup, extensions };
 }

@@ -24,12 +24,11 @@ from micrybrowser import (
     build_user_agent,
     custom_base64_decode,
     custom_base64_encode,
-    load_manifest,
-    resolve_binary,
     resolve_fingerprint,
     resolve_languages,
-    select_entry,
 )
+from micrybrowser._manifest import MANIFEST as BUNDLED_MANIFEST
+from micrybrowser.download import install_build
 from micrybrowser.config import get_executable_relative_path, get_platform_key
 from micrybrowser.human.config import resolve_config
 from micrybrowser.proxy import ProxyRelay, _pipe, needs_relay, normalize_proxy, open_tunnel
@@ -99,26 +98,19 @@ def test_persistent_profile_keeps_identity():
 
 
 def test_bundled_manifest_pins_every_platform():
-    manifest = load_manifest()
-    assert manifest["schema"] == 1
+    assert BUNDLED_MANIFEST["schema"] == 1
     for platform_key in ("windows-x64", "linux-x64"):
-        entry = select_entry(manifest, platform_key)
+        entry = BUNDLED_MANIFEST["platforms"][platform_key]
         assert entry["kernel"].isdigit()
         assert entry["url"].endswith(".zip")
         assert len(entry["md5"]) == 32
         assert entry["chrome_version"].split(".")[0] == entry["kernel"], platform_key
-    entry = select_entry(manifest, "windows-x64")
-    assert select_entry(manifest, "windows-x64", entry["kernel"])["release"] == entry["release"]
-    with pytest.raises(RuntimeError):
-        select_entry(manifest, "windows-x64", "999")
-    with pytest.raises(RuntimeError):
-        select_entry(manifest, "macos-arm64")
 
 
 def test_binary_info_without_download():
     with tempfile.TemporaryDirectory() as tmp:
         platform_key = get_platform_key()
-        entry = select_entry(load_manifest(), platform_key)
+        entry = BUNDLED_MANIFEST["platforms"][platform_key]
         info = binary_info(cache_dir=tmp)
         assert info["platform"] == platform_key
         assert info["kernel"] == entry["kernel"]
@@ -259,7 +251,7 @@ def test_caller_feature_switches_merge_with_ours():
 
 
 def _fake_build(cache: Path, url: str) -> dict:
-    """Cache dir + manifest pinning a one-file SunBrowser archive served from ``url``."""
+    """Cache dir + build entry for a one-file SunBrowser archive served from ``url``."""
     platform_key = get_platform_key()
     exe = get_executable_relative_path(platform_key).as_posix()
     buf = io.BytesIO()
@@ -270,15 +262,13 @@ def _fake_build(cache: Path, url: str) -> dict:
     archive = buf.getvalue()
     md5 = hashlib.md5(archive).hexdigest()
     entry = {"platform": platform_key, "system": "test", "kernel": "1", "release": "2", "url": url, "md5": md5}
-    manifest_path = cache / "manifest.json"
-    manifest_path.write_text(json.dumps({"schema": 1, "platforms": {platform_key: entry}}))
     platform_dir = cache / "browsers" / platform_key
     platform_dir.mkdir(parents=True)
     return {
         "platform": platform_key,
         "archive": archive,
         "md5": md5,
-        "manifest_path": manifest_path,
+        "entry": entry,
         "platform_dir": platform_dir,
         "install_dir": platform_dir / "1-2",
     }
@@ -317,7 +307,7 @@ def test_install_resumes_partial_download_and_takes_over_dead_installers_lock():
             dead.wait()
             (build["platform_dir"] / "1-2.lock").write_text(f"{dead.pid}@{socket.gethostname()}")
 
-            binary_path, _, _ = resolve_binary(manifest_path=build["manifest_path"], cache_dir=cache)
+            binary_path = install_build(build["entry"], build["platform"], cache)
 
             assert ranges == [f"bytes={half}-"]
             assert binary_path == str(build["install_dir"] / get_executable_relative_path(build["platform"]))
@@ -347,7 +337,7 @@ def test_second_installer_waits_for_lock_holder():
 
         timer = threading.Timer(0.3, finish_install)
         timer.start()
-        binary_path, _, _ = resolve_binary(manifest_path=build["manifest_path"], cache_dir=cache)
+        binary_path = install_build(build["entry"], build["platform"], cache)
         timer.join()
         assert binary_path == str(exe)
         assert lock.exists(), "the waiter must not touch the holder's lock"
@@ -375,6 +365,37 @@ def test_sunbrowser_args_keep_mediarouter_enabled():
         assert "--disable-blink-features=AutomationControlled" not in plan["args"]
     finally:
         plan["cleanup"]()
+
+
+def test_no_stealth_keeps_host_fingerprint_but_applies_user_agent_and_locale(tmp_path: Path):
+    from micrybrowser.sunbrowser import create_sunbrowser_plan
+
+    common = {"platform_key": "linux-x64", "chrome_version": "158.0.8127.37", "google_docs_offline": False}
+    with pytest.raises(ValueError, match="remove screen"):
+        create_sunbrowser_plan(**common, stealth_args=False, screen=[800, 600])
+    plan = create_sunbrowser_plan(
+        **common, stealth_args=False, user_agent="UA", locale="de-DE", user_data_dir=tmp_path
+    )
+    plan["cleanup"]()
+    assert "--user-agent=UA" in plan["args"]
+    assert "--lang=de-DE" in plan["args"]
+    assert not any(arg.startswith("--extended-parameters=") for arg in plan["args"])
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_webrtc_disabled_by_default_and_kept_with_native():
+    from micrybrowser.sunbrowser import create_sunbrowser_plan
+
+    def params_of(webrtc: str | None) -> dict:
+        plan = create_sunbrowser_plan(
+            platform_key="linux-x64", chrome_version="158.0.8127.37", google_docs_offline=False, webrtc=webrtc
+        )
+        plan["cleanup"]()
+        encoded = next(a for a in plan["args"] if a.startswith("--extended-parameters="))
+        return json.loads(custom_base64_decode(encoded[len("--extended-parameters="):]))
+
+    assert params_of(None)["DisableWebRTC"] is True
+    assert "DisableWebRTC" not in params_of("native")
 
 
 def test_profiles_report_platform_gpu_unless_webgl_native(tmp_path: Path):

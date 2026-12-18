@@ -20,7 +20,7 @@ import { type HumanConfig, mergeConfig, rand, randRange, randIntRange, sleep } f
 import { NEARBY_KEYS, keyGap, keyHold, Typist, type TypistKeys } from './keyboard.js';
 import { clickTarget, planMove } from './mouse.js';
 import * as fields from './fields.js';
-import { DEBUG, HELPERS, PageStalled, StaleElement, Worlds, bounded, boundedCalls, intersect, type Rect } from './world.js';
+import { HELPERS, PageStalled, StaleElement, Worlds, bounded, boundedCalls, intersect, type Rect } from './world.js';
 
 const ENTER_FRAME_SPLIT = /\s*>>\s*internal:control=enter-frame\s*>>\s*/;
 
@@ -115,7 +115,6 @@ export interface Opts {
   [k: string]: any;
   /** internal */
   _deadline?: Deadline;
-  _nested?: boolean;
   _aim?: any[];
   scroll?: string;
 }
@@ -160,6 +159,14 @@ export class Human {
   /** Deadline for an action; nested sub-actions share their caller's. */
   deadline(target: Target, opts: Opts): Deadline {
     return opts._deadline ?? new Deadline(this.timeout(target.frame, opts.timeout));
+  }
+
+  /** Start an action: a top-level one (no caller deadline) first idles, then
+   * gets its deadline; a nested sub-action shares its caller's. */
+  async begin(target: Target, opts: Opts, cfg: HumanConfig): Promise<Deadline> {
+    if (opts._deadline) return opts._deadline;
+    await this.idle(cfg);
+    return this.deadline(target, opts);
   }
 
   /** Persona platform (`navigator.platform` read in the isolated world). */
@@ -582,11 +589,10 @@ export class Human {
     if (opts.steps) {
       cfg = mergeConfig(cfg, { mouse_min_steps: Math.trunc(opts.steps), mouse_max_steps: Math.trunc(opts.steps), mouse_overshoot_chance: 0 });
     }
-    const deadline = this.deadline(target, opts);
+    const deadline = await this.begin(target, opts, cfg);
     const force = !!opts.force, trial = !!opts.trial, position = opts.position;
     const noScroll = opts.scroll === 'none';
     await this.ensureCursor(cfg);
-    if (!(opts._nested || opts._deadline)) await this.idle(cfg);
 
     const attempt = async (): Promise<Resolved> => {
       const r = await this.attemptStates(target, states, force);
@@ -707,12 +713,12 @@ export class Human {
       `(() => { const e = ${HELPERS}.el(${r.id}); const a = document.activeElement; return !!a && (e === a || e.contains(a)); })()`));
   }
 
-  async caretToEnd(r: Resolved): Promise<void> {
+  async caretToEnd(r: Resolved, cfg: HumanConfig): Promise<void> {
     const info = await this.worlds.call(r.frame, 'info', r.id);
     if (info.tag === 'input') {
-      if (!(await this.worlds.call(r.frame, 'caretAtEnd', r.id))) await this.pressKey('End');
+      if (!(await this.worlds.call(r.frame, 'caretAtEnd', r.id))) await this.pressKey('End', cfg);
     } else {
-      await this.pressKey('Control+End');
+      await this.pressKey('Control+End', cfg);
     }
     await sleepMs(rand(20, 60));
   }
@@ -722,19 +728,20 @@ export class Human {
   }
 
   async press(target: Target, key: string, opts: Opts, api = 'press'): Promise<void> {
-    const deadline = this.deadline(target, opts);
+    const cfg = this.callCfg(opts.human_config);
+    const deadline = await this.begin(target, opts, cfg);
     await this.focusElement(target, opts, api, deadline, false);
     await sleepMs(rand(50, 150));
     const k = await this.keys(key);
-    await this.pressKey(k, undefined, opts.delay);
+    await this.pressKey(k, cfg, opts.delay);
   }
 
   async type(target: Target, text: string, opts: Opts, api = 'type'): Promise<void> {
     const cfg = this.callCfg(opts.human_config);
-    const deadline = this.deadline(target, opts);
+    const deadline = await this.begin(target, opts, cfg);
     await sleepMs(randRange(cfg.field_switch_delay));
     const [r, clickedIn] = await this.focusElement(target, opts, api, deadline, false);
-    if (clickedIn) await this.caretToEnd(r);
+    if (clickedIn) await this.caretToEnd(r, cfg);
     await sleepMs(rand(100, 250));
     const info = await this.worlds.call(r.frame, 'info', r.id);
     await this.typeText(text, cfg, r.frame, info, opts.delay);
@@ -742,7 +749,7 @@ export class Human {
 
   async fill(target: Target, value: string, opts: Opts, api = 'fill'): Promise<void> {
     const cfg = this.callCfg(opts.human_config);
-    const deadline = this.deadline(target, opts);
+    const deadline = await this.begin(target, opts, cfg);
     const force = !!opts.force;
     let r = await this.waitFor(target, INPUT_STATES, deadline, api, force);
     let info = await this.worlds.call(r.frame, 'info', r.id);
@@ -766,16 +773,16 @@ export class Human {
     await sleepMs(rand(100, 250));
     info = await this.worlds.call(r.frame, 'info', r.id);
     if (info.value) {
-      await this.pressKey(await this.selectAllKey());
+      await this.pressKey(await this.selectAllKey(), cfg);
       await sleepMs(rand(30, 80));
-      await this.pressKey('Backspace');
+      await this.pressKey('Backspace', cfg);
       await sleepMs(rand(50, 150));
       info = await this.worlds.call(r.frame, 'info', r.id);
       if (info.value) {
         // Some widgets ignore select-all; clear what is left by keys.
-        await this.caretToEnd(r);
+        await this.caretToEnd(r, cfg);
         for (let i = 0; i < info.value.length; i++) {
-          await this.pressKey('Backspace');
+          await this.pressKey('Backspace', cfg);
           await sleepMs(rand(15, 40));
         }
       }
@@ -784,7 +791,7 @@ export class Human {
   }
 
   async setChecked(target: Target, checked: boolean, opts: Opts, api: string): Promise<void> {
-    const deadline = this.deadline(target, opts);
+    const deadline = await this.begin(target, opts, this.callCfg(opts.human_config));
     const r = await this.waitFor(target, CLICK_STATES, deadline, api, !!opts.force);
     let state = await this.worlds.call(r.frame, 'checked', r.id);
     if (state.error) throw err(`${api}: Error: ${state.error}`);
@@ -826,7 +833,7 @@ export class Human {
         // matching is unreliable, so step with the arrow keys.
         const diff = parseInt(parts.month, 10) - parseInt(current.month, 10);
         for (let k = 0; k < Math.abs(diff); k++) {
-          await this.pressKey(diff > 0 ? 'ArrowUp' : 'ArrowDown');
+          await this.pressKey(diff > 0 ? 'ArrowUp' : 'ArrowDown', cfg);
           await sleepMs(rand(60, 140));
         }
       } else if (kind === 'ampm') {
@@ -842,7 +849,7 @@ export class Human {
           }
         }
       }
-      if (i < segs.length - 1 && !fields.segmentAutoAdvances(kind, parts, inputType)) await this.pressKey('ArrowRight');
+      if (i < segs.length - 1 && !fields.segmentAutoAdvances(kind, parts, inputType)) await this.pressKey('ArrowRight', cfg);
       await sleepMs(rand(60, 160));
     }
     const got = await this.worlds.call(r.frame, 'value', r.id);
@@ -851,7 +858,7 @@ export class Human {
 
   /** Slider: click on the track near the wanted value, then nudge with arrow
    * keys until it is exact. */
-  async setRange(target: Target, r: Resolved, value: string, opts: Opts, api: string, _cfg: HumanConfig,
+  async setRange(target: Target, r: Resolved, value: string, opts: Opts, api: string, cfg: HumanConfig,
                  deadline: Deadline): Promise<void> {
     const info = await this.worlds.call(r.frame, 'rangeInfo', r.id);
     const want = Number(value);
@@ -867,7 +874,7 @@ export class Human {
       if (Math.abs(cur - want) < 1e-9 || (info.step && Math.abs(cur - want) < info.step / 2)) break;
       const up = cur < want;
       const key = !info.rtl ? (up ? 'ArrowRight' : 'ArrowLeft') : (up ? 'ArrowLeft' : 'ArrowRight');
-      await this.pressKey(key);
+      await this.pressKey(key, cfg);
       await sleepMs(rand(40, 110));
       if ((await read()) === cur) break; // cannot move further (min/max reached)
     }
@@ -893,7 +900,7 @@ export class Human {
    * (Ctrl/Cmd-click to add more in a multi-select). */
   async selectOption(target: Target, options: any[], handles: ElementHandle[], opts: Opts, api = 'selectOption'): Promise<string[]> {
     const cfg = this.callCfg(opts.human_config);
-    const deadline = this.deadline(target, opts);
+    const deadline = await this.begin(target, opts, cfg);
     const force = !!opts.force;
     // <option>s of a dropdown have no box to find them by: pick them by their
     // value attribute (else label), read through Playwright, not page script.
@@ -932,11 +939,11 @@ export class Human {
     this.page.on('request', onRequest);
     let state;
     try {
-      if (!p.listbox) await this.selectDropdown(target, r, p.targets.length ? p.targets[0] : null, opts, api, deadline);
+      if (!p.listbox) await this.selectDropdown(target, r, p.targets.length ? p.targets[0] : null, opts, api, cfg, deadline);
       else await this.selectListbox(target, r, p, opts, api, cfg, deadline);
       const read = this.worlds.call(r.frame, 'selectState', r.id);
       // Settled below, or abandoned once the frame navigated.
-      read.catch((e) => { if (DEBUG) console.debug(`[micrybrowser] selectState read after navigation: ${e}`); });
+      read.catch(() => {});
       try {
         state = await Promise.race([read, navigated]);
       } catch (e) {
@@ -957,7 +964,7 @@ export class Human {
   }
 
   private async selectDropdown(target: Target, r: Resolved, index: number | null, opts: Opts, api: string,
-                               deadline: Deadline): Promise<void> {
+                               cfg: HumanConfig, deadline: Deadline): Promise<void> {
     if (index === null) throw err(`${api}: Error: a dropdown always keeps one option selected`);
     const state = await this.worlds.call(r.frame, 'selectState', r.id);
     if (state.current === index) {
@@ -968,7 +975,6 @@ export class Human {
     if (!plan) throw err(`${api}: Error: no option of this dropdown can be reached`);
     await this.click(target, { _deadline: deadline, force: opts.force, human_config: opts.human_config }, api);
     await sleepMs(rand(200, 450)); // popup opens; eyes find the option
-    const cfg = this.callCfg(opts.human_config);
     const arrows = (n: number) => Array<string>(Math.abs(n)).fill(n > 0 ? 'ArrowDown' : 'ArrowUp');
     // No name prefix is unique (duplicate labels): Home, then walk.
     const keys: string[] = plan.home ? ['Home', ...arrows(plan.arrows)] : [...plan.typed, ...arrows(plan.arrows)];
@@ -981,7 +987,7 @@ export class Human {
     let typed = false;
     for (const k of keys) {
       if (deadline.expired()) {
-        await this.pressKey('Escape');
+        await this.pressKey('Escape', cfg);
         throw new errors.TimeoutError(`${api}: Timeout ${Math.round(deadline.timeout)}ms exceeded.\n`
           + `Call log:\n  - choosing an option of ${target.description}`);
       }
@@ -991,12 +997,12 @@ export class Human {
         this.typeAheadUntil = Date.now() + 1100;
         await sleepMs(rand(60, 160));
       } else {
-        await this.pressKey(k);
+        await this.pressKey(k, cfg);
         await sleepMs(rand(90, 200));
       }
     }
     await sleepMs(rand(100, 250));
-    await this.pressKey('Enter');
+    await this.pressKey('Enter', cfg);
     if (typed) this.typeAheadUntil = Date.now() + 1100;
     await sleepMs(rand(80, 160));
   }
@@ -1052,21 +1058,21 @@ export class Human {
   }
 
   async drag(source: Target, dest: Target, opts: Opts, api = 'dragAndDrop'): Promise<void> {
+    const deadline = await this.begin(source, opts, this.callCfg(opts.human_config));
     const sub: Opts = {
-      _deadline: this.deadline(source, opts), force: opts.force, human_config: opts.human_config,
+      _deadline: deadline, force: opts.force, human_config: opts.human_config,
       position: opts.sourcePosition, trial: opts.trial,
     };
-    await this.idle(this.callCfg(opts.human_config));
     await this.hover(source, sub, api);
     if (opts.trial) {
-      await this.hover(dest, { ...sub, position: opts.targetPosition, _nested: true }, api);
+      await this.hover(dest, { ...sub, position: opts.targetPosition }, api);
       return;
     }
     await sleepMs(rand(100, 200));
     await this.raw.down();
     try {
       await sleepMs(rand(80, 150));
-      await this.hover(dest, { ...sub, position: opts.targetPosition, force: true, _nested: true }, api);
+      await this.hover(dest, { ...sub, position: opts.targetPosition, force: true }, api);
       await sleepMs(rand(80, 150));
     } finally {
       await this.raw.up();
@@ -1074,7 +1080,7 @@ export class Human {
   }
 
   async focus(target: Target, opts: Opts, api = 'focus', move = false): Promise<void> {
-    const deadline = this.deadline(target, opts);
+    const deadline = await this.begin(target, opts, this.callCfg(opts.human_config));
     // The pointer goes to the element first when it can be pointed at; focus
     // itself needs no visibility, as in Playwright (skip links, 0x0 inputs).
     if (move) {
@@ -1090,7 +1096,7 @@ export class Human {
 
   async scrollIntoViewIfNeeded(target: Target, opts: Opts, api = 'scrollIntoViewIfNeeded'): Promise<void> {
     const cfg = this.callCfg(opts.human_config);
-    const deadline = this.deadline(target, opts);
+    const deadline = await this.begin(target, opts, cfg);
     await this.ensureCursor(cfg);
     await this.retry(api, target, deadline, async () => {
       const r = await this.attemptStates(target, ['visible', 'stable'], false);
@@ -1166,33 +1172,36 @@ export class Human {
 
   /** `keyboard.press` with a human key-down time (Playwright's own press
    * releases the key in the same instant). */
-  async pressKey(key: string, cfg?: HumanConfig, delay?: number): Promise<void> {
-    await this.raw.keyPress(key, { delay: delay ?? keyHold(cfg ?? this.cfg) });
+  async pressKey(key: string, cfg: HumanConfig, delay?: number): Promise<void> {
+    await this.raw.keyPress(key, { delay: delay ?? keyHold(cfg) });
   }
 
   /** `page.keyboard.type`: no target; mistypes only where safe. */
-  async keyboardType(text: string, delay?: number): Promise<void> {
+  async keyboardType(text: string, delay?: number, overrides?: Partial<HumanConfig> | null): Promise<void> {
     const frame = this.page.mainFrame();
     let info: any = null;
     try { info = await this.worlds.call(frame, 'activeValue'); } catch (e) { if (e instanceof PageStalled) throw e; info = null; }
     if (info?.tag === 'iframe') info = null; // focus inside a child frame: value checks impossible
-    await this.typeText(text, this.cfg, frame, info?.tag ? info : null, delay);
+    await this.typeText(text, this.callCfg(overrides), frame, info?.tag ? info : null, delay);
   }
 
   // -- raw mouse API ------------------------------------------------------
 
-  async mouseMove(x: number, y: number, steps?: number): Promise<void> {
+  async mouseMove(x: number, y: number, steps?: number, overrides?: Partial<HumanConfig> | null): Promise<void> {
+    const cfg = this.callCfg(overrides);
     if (steps !== undefined && steps !== null) {
-      await this.ensureCursor();
+      await this.ensureCursor(cfg);
       await this.raw.move(x, y, { steps });
     } else {
-      await this.moveTo(x, y, this.cfg);
+      await this.moveTo(x, y, cfg);
     }
     this.cursor.x = x; this.cursor.y = y;
   }
 
-  async mouseClick(x: number, y: number, delay?: number, button?: string, clickCount?: number): Promise<void> {
-    await this.moveTo(x, y, this.cfg);
-    await this.pressMouse(this.cfg, false, button || 'left', clickCount || 1, delay);
+  async mouseClick(x: number, y: number, delay?: number, button?: string, clickCount?: number,
+                   overrides?: Partial<HumanConfig> | null): Promise<void> {
+    const cfg = this.callCfg(overrides);
+    await this.moveTo(x, y, cfg);
+    await this.pressMouse(cfg, false, button || 'left', clickCount || 1, delay);
   }
 }

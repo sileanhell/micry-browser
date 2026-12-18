@@ -1,10 +1,9 @@
-"""Manifest fetching, binary download, cache and verification for SunBrowser."""
+"""SunBrowser build of this package release: download, cache and verification."""
 
 from __future__ import annotations
 
 import hashlib
 import http.client
-import json
 import os
 import shutil
 import socket
@@ -22,72 +21,21 @@ from ._manifest import MANIFEST as BUNDLED_MANIFEST
 from ._version import __version__ as WRAPPER_VERSION
 from .config import (
     DOWNLOAD_IDLE_TIMEOUT,
-    MANIFEST_TIMEOUT,
     get_binary_dir,
     get_cache_dir,
     get_download_cache_dir,
     get_executable_path,
-    get_local_binary_override,
-    get_manifest_path,
-    get_manifest_url,
     get_platform_key,
-    normalize_requested_version,
-    read_json_file,
 )
-
-_manifest_cache: dict[str, dict[str, Any]] = {}
 
 
 class BinaryVerificationError(RuntimeError):
     """A downloaded SunBrowser archive failed MD5 verification."""
 
 
-def _fetch_manifest_url(url: str) -> dict[str, Any]:
-    req = urllib.request.Request(
-        url,
-        headers={"User-Agent": f"micrybrowser/{WRAPPER_VERSION}", "Accept": "application/json"},
-    )
-    with urllib.request.urlopen(req, timeout=MANIFEST_TIMEOUT) as resp:
-        data = json.load(resp)
-    if not isinstance(data, dict) or not isinstance(data.get("platforms"), dict):
-        raise RuntimeError(f"Invalid manifest from {url}: missing platforms")
-    return data
-
-
-def load_manifest(
-    manifest_url: str | None = None,
-    manifest_path: str | os.PathLike[str] | None = None,
-) -> dict[str, Any]:
-    """Explicit manifest path, then explicit URL, then the manifest bundled with the package."""
-    local_path = get_manifest_path(manifest_path)
-    if local_path is not None:
-        return read_json_file(local_path)
-    url = get_manifest_url(manifest_url)
-    if url is None:
-        return BUNDLED_MANIFEST
-    cached = _manifest_cache.get(url)
-    if cached is None:
-        cached = _manifest_cache[url] = _fetch_manifest_url(url)
-    return cached
-
-
-def select_entry(
-    manifest: dict[str, Any],
-    platform_key: str,
-    requested_version: str | None = None,
-) -> dict[str, Any]:
-    entry = (manifest.get("platforms") or {}).get(platform_key)
-    if not entry:
-        raise RuntimeError(f"Manifest has no SunBrowser build for {platform_key}")
-    pin = normalize_requested_version(requested_version)
-    if not pin:
-        return entry
-    if pin in (str(entry.get("kernel")), str(entry.get("release")), str(entry.get("chrome_version"))):
-        return entry
-    raise RuntimeError(
-        f"Requested SunBrowser version {pin} is not available for {platform_key} "
-        f"(manifest has kernel {entry.get('kernel')}, release {entry.get('release')})"
-    )
+def build_chrome_version(entry: dict[str, Any]) -> str:
+    """Chrome version of a build. Release candidates under test carry only the kernel."""
+    return entry.get("chrome_version") or f"{entry['kernel']}.0.0.0"
 
 
 def _md5_file(path: Path) -> str:
@@ -410,24 +358,19 @@ def _prune_cache(keep_dir: Path, cache_dir: str | os.PathLike[str] | None) -> No
             pass
 
 
-def resolve_binary(
-    browser_version: str | None = None,
-    manifest_url: str | None = None,
-    manifest_path: str | os.PathLike[str] | None = None,
-    cache_dir: str | os.PathLike[str] | None = None,
-) -> tuple[str, str, dict[str, Any] | None]:
-    """Return (binary_path, platform_key, manifest_entry)."""
+def resolve_binary(cache_dir: str | os.PathLike[str] | None = None) -> tuple[str, str, dict[str, Any]]:
+    """Return (binary_path, platform_key, manifest_entry) of the bundled build."""
     platform_key = get_platform_key()
-    override = get_local_binary_override()
-    if override:
-        try:
-            manifest = load_manifest(manifest_url=manifest_url, manifest_path=manifest_path)
-            entry = select_entry(manifest, platform_key, browser_version)
-        except Exception:  # noqa: BLE001 - override works without a manifest
-            entry = None
-        return override, platform_key, entry
-    manifest = load_manifest(manifest_url=manifest_url, manifest_path=manifest_path)
-    entry = select_entry(manifest, platform_key, browser_version)
+    entry = BUNDLED_MANIFEST["platforms"][platform_key]
+    return install_build(entry, platform_key, cache_dir), platform_key, entry
+
+
+def install_build(
+    entry: dict[str, Any],
+    platform_key: str,
+    cache_dir: str | os.PathLike[str] | None,
+) -> str:
+    """Download and unpack ``entry`` into the cache unless it is installed; return its executable."""
     install_dir = get_binary_dir(platform_key, str(entry["kernel"]), str(entry["release"]), cache_dir)
     binary_path = str(get_executable_path(install_dir, platform_key))
     if _is_installed(install_dir, entry, platform_key):
@@ -450,58 +393,31 @@ def resolve_binary(
                     _prune_cache(install_dir, cache_dir)
             finally:
                 release()
-    return binary_path, platform_key, entry
+    return binary_path
 
 
-def ensure_binary(
-    browser_version: str | None = None,
-    manifest_url: str | None = None,
-    manifest_path: str | os.PathLike[str] | None = None,
-    cache_dir: str | os.PathLike[str] | None = None,
-) -> str:
-    path, _, _ = resolve_binary(
-        browser_version=browser_version,
-        manifest_url=manifest_url,
-        manifest_path=manifest_path,
-        cache_dir=cache_dir,
-    )
+def ensure_binary(cache_dir: str | os.PathLike[str] | None = None) -> str:
+    path, _, _ = resolve_binary(cache_dir)
     return path
 
 
-def binary_info(
-    browser_version: str | None = None,
-    manifest_url: str | None = None,
-    manifest_path: str | os.PathLike[str] | None = None,
-    cache_dir: str | os.PathLike[str] | None = None,
-) -> dict[str, Any]:
+def binary_info(cache_dir: str | os.PathLike[str] | None = None) -> dict[str, Any]:
     platform_key = get_platform_key()
-    entry: dict[str, Any] | None = None
-    try:
-        manifest = load_manifest(manifest_url=manifest_url, manifest_path=manifest_path)
-        entry = select_entry(manifest, platform_key, browser_version)
-    except Exception:  # noqa: BLE001 - report gracefully
-        entry = None
-    install_dir = (
-        get_binary_dir(platform_key, str(entry["kernel"]), str(entry["release"]), cache_dir)
-        if entry
-        else None
-    )
-    exe = get_executable_path(install_dir, platform_key) if install_dir else None
-    installed = bool(entry and install_dir and _is_installed(install_dir, entry, platform_key))
+    entry = BUNDLED_MANIFEST["platforms"][platform_key]
+    install_dir = get_binary_dir(platform_key, str(entry["kernel"]), str(entry["release"]), cache_dir)
     return {
-        "version": (entry.get("chrome_version") or entry.get("kernel")) if entry else None,
-        "kernel": entry.get("kernel") if entry else None,
-        "release": entry.get("release") if entry else None,
+        "version": entry.get("chrome_version") or entry["kernel"],
+        "kernel": entry["kernel"],
+        "release": entry["release"],
         "platform": platform_key,
-        "binary_path": str(exe) if exe else None,
-        "installed": installed,
-        "cache_dir": str(install_dir) if install_dir else None,
-        "download_url": entry.get("url") if entry else None,
-        "manifest_source": str(get_manifest_path(manifest_path) or get_manifest_url(manifest_url) or "bundled"),
+        "binary_path": str(get_executable_path(install_dir, platform_key)),
+        "installed": _is_installed(install_dir, entry, platform_key),
+        "install_dir": str(install_dir),
+        "download_url": entry["url"],
     }
 
 
 def clear_cache(cache_dir: str | os.PathLike[str] | None = None) -> None:
     root = get_cache_dir(cache_dir)
-    for sub in ("browsers", "downloads", "tmp", "extensions"):
+    for sub in ("browsers", "downloads", "extensions"):
         shutil.rmtree(root / sub, ignore_errors=True)

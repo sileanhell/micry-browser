@@ -13,7 +13,7 @@ export interface Point {
   y: number;
 }
 
-export function bezier(p0: Point, p1: Point, p2: Point, p3: Point, t: number): Point {
+function bezier(p0: Point, p1: Point, p2: Point, p3: Point, t: number): Point {
   const u = 1 - t;
   const uu = u * u;
   const uuu = uu * u;
@@ -25,7 +25,7 @@ export function bezier(p0: Point, p1: Point, p2: Point, p3: Point, t: number): P
   };
 }
 
-export function randomControlPoints(start: Point, end: Point, curvature = 0.3): [Point, Point] {
+function randomControlPoints(start: Point, end: Point, curvature: number): [Point, Point] {
   const dx = end.x - start.x;
   const dy = end.y - start.y;
   const dist = Math.hypot(dx, dy);
@@ -55,7 +55,7 @@ export function randomControlPoints(start: Point, end: Point, curvature = 0.3): 
 /** One planned pointer event: position and ms since the previous one. */
 export type MovePoint = [x: number, y: number, dt: number];
 
-export const FRAME_MS = 1000 / 60; // pointer events arrive about once per display frame
+const FRAME_MS = 1000 / 60; // pointer events arrive about once per display frame
 const PEAK: [number, number] = [0.22, 0.38]; // where the speed peaks (fraction of the stroke time)
 
 /** Smooth 0->1 distance curve whose speed peaks at `peak` of the time
@@ -69,7 +69,7 @@ function progressCurve(peak: number): (t: number) => number {
 }
 
 /** Milliseconds for a `dist` px stroke (Fitts' law, log-normal spread). */
-export function strokeDuration(dist: number, cfg: HumanConfig): number {
+function strokeDuration(dist: number, cfg: HumanConfig): number {
   const median = cfg.mouse_time_base + cfg.mouse_time_per_bit * Math.log2(1 + dist / 8);
   return Math.max(FRAME_MS * 2, randLognormal(median, cfg.mouse_time_spread));
 }
@@ -77,7 +77,7 @@ export function strokeDuration(dist: number, cfg: HumanConfig): number {
 /** Points of one stroke; the last point is exactly (ex, ey). Consecutive
  * points always differ by a pixel or more (a mouse does not report a move
  * without movement). */
-export function planStroke(sx: number, sy: number, ex: number, ey: number, cfg: HumanConfig,
+function planStroke(sx: number, sy: number, ex: number, ey: number, cfg: HumanConfig,
   duration?: number): MovePoint[] {
   const dist = Math.hypot(ex - sx, ey - sy);
   if (dist < 0.5) return [];

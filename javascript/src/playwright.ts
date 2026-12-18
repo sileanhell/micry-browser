@@ -17,9 +17,9 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 import { ignoreDefaultArgs } from "./config.js";
-import { resolveBinary } from "./download.js";
+import { buildChromeVersion, resolveBinary } from "./download.js";
 import { resolveGeoip } from "./geoip.js";
-import { createSunBrowserPlan, registerTempDir, removeTempDir, resolveLanguages } from "./sunbrowser.js";
+import { createSunBrowserPlan, registerTempDir, removeTempDir } from "./sunbrowser.js";
 import type {
   LaunchContextOptions,
   LaunchOptions,
@@ -60,7 +60,6 @@ function applyDefaultNoViewport(browser: Browser): void {
 export interface LaunchPlan {
   launchOptions: PlaywrightLaunchOptions;
   cleanup: () => Promise<void>;
-  chromeVersion: string;
   extensions: string[];
 }
 
@@ -68,6 +67,9 @@ async function buildLaunchPlan(
   options: LaunchOptions,
   userDataDir?: string
 ): Promise<LaunchPlan> {
+  if (options.launchOptions?.executablePath !== undefined) {
+    throw new Error("micrybrowser runs only the SunBrowser build of its release; launchOptions.executablePath is not supported");
+  }
   let resolvedOptions = options;
   if (options.geoip) {
     const geo = await resolveGeoip(options.proxy);
@@ -80,15 +82,8 @@ async function buildLaunchPlan(
     }
   }
 
-  const resolved = await resolveBinary({
-    browserVersion: resolvedOptions.browserVersion,
-    manifestUrl: resolvedOptions.manifestUrl,
-    manifestPath: resolvedOptions.manifestPath,
-    cacheDir: resolvedOptions.cacheDir,
-  });
-  const chromeVersion =
-    resolved.entry?.chrome_version ??
-    (resolved.entry?.kernel ? `${resolved.entry.kernel}.0.0.0` : "158.0.0.0");
+  const resolved = await resolveBinary({ cacheDir: resolvedOptions.cacheDir });
+  const chromeVersion = buildChromeVersion(resolved.entry);
 
   const {
     env: userEnv,
@@ -125,7 +120,7 @@ async function buildLaunchPlan(
     ...restLaunchOptions,
   } as PlaywrightLaunchOptions;
 
-  return { launchOptions, cleanup: plan.cleanup, chromeVersion, extensions: plan.fingerprint.extensions };
+  return { launchOptions, cleanup: plan.cleanup, extensions: plan.extensions };
 }
 
 /**
@@ -139,7 +134,6 @@ class PersistentExtensionBrowser extends EventEmitter {
   private readonly launchOptions: PlaywrightLaunchOptions;
   private readonly spareOptions: BrowserContextOptions;
   private readonly cleanupPlan: () => Promise<void>;
-  private readonly versionString: string;
   private readonly contextsList: BrowserContext[] = [];
   private readonly profileDirs = new Set<string>();
   private readonly activeBrowsers = new Set<Browser>();
@@ -148,22 +142,23 @@ class PersistentExtensionBrowser extends EventEmitter {
   private spareContext: BrowserContext | null = null;
   private closed = false;
 
+  /** Version of the running SunBrowser, taken from its first process. */
+  private versionString = "";
+
   private constructor(
     launchOptions: PlaywrightLaunchOptions,
     spareOptions: BrowserContextOptions,
-    cleanupPlan: () => Promise<void>,
-    versionString: string
+    cleanupPlan: () => Promise<void>
   ) {
     super();
     this.launchOptions = launchOptions;
     this.spareOptions = spareOptions;
     this.cleanupPlan = cleanupPlan;
-    this.versionString = versionString;
   }
 
   static async create(plan: LaunchPlan, contextOptions?: BrowserContextOptions): Promise<PersistentExtensionBrowser> {
     const spareOptions = contextOptions?.viewport === undefined ? { ...contextOptions, viewport: null } : contextOptions;
-    const instance = new PersistentExtensionBrowser(plan.launchOptions, spareOptions, plan.cleanup, plan.chromeVersion);
+    const instance = new PersistentExtensionBrowser(plan.launchOptions, spareOptions, plan.cleanup);
     instance.spareContext = await instance.launchContext(spareOptions);
     return instance;
   }
@@ -172,6 +167,7 @@ class PersistentExtensionBrowser extends EventEmitter {
     this.profileDirs.add(dir);
     const underlying = context.browser();
     if (underlying) {
+      this.versionString ||= underlying.version();
       this.activeBrowsers.add(underlying);
       underlying.on("disconnected", () => {
         this.activeBrowsers.delete(underlying);
@@ -203,6 +199,8 @@ class PersistentExtensionBrowser extends EventEmitter {
       const context = await chromium.launchPersistentContext(dir, {
         ...this.launchOptions,
         ...options,
+        // Context options never pick another browser.
+        executablePath: this.launchOptions.executablePath,
       } as Parameters<typeof chromium.launchPersistentContext>[1]);
       this.trackContext(context, dir);
       return context;
@@ -455,9 +453,9 @@ export async function launchPersistentContext(
   return context;
 }
 
-export async function humanizeBrowser(browser: Browser, options: LaunchOptions = {}): Promise<void> {
-  if (!options.humanize) return;
+export function humanizeBrowser(
+  browser: Browser,
+  options: { humanPreset?: HumanPreset; humanConfig?: Partial<HumanConfig> } = {}
+): void {
   patchBrowser(browser, resolveHumanConfig(options.humanPreset, options.humanConfig));
 }
-
-export { resolveLanguages };

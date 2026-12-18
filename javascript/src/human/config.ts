@@ -80,7 +80,8 @@ const DEFAULT_CONFIG: HumanConfig = {
   // log-normal and depends on the letters (other hand: faster, same finger:
   // slower, after a space: slower).
   typing_delay: 150,
-  // How much the gap varies (ms); 0 = always exactly typing_delay.
+  // How much the gap varies (ms); 0 = no random spread (the letter-pair
+  // factor and thinking pauses still apply).
   typing_delay_spread: 70,
   // Chance of a thinking pause before a word (a tenth of it inside a word).
   typing_pause_chance: 0.15,
@@ -147,6 +148,7 @@ const DEFAULT_CONFIG: HumanConfig = {
 
   // Idle micro-movements between actions (off by default)
   idle_between_actions: false,
+  // Duration of the idle step, in SECONDS (all other timings are ms).
   idle_between_duration: [0.3, 0.8],
 };
 
@@ -218,7 +220,15 @@ export function resolveConfig(
     );
   }
   if (!overrides) return { ...base };
-  return { ...base, ...overrides };
+  return { ...base, ...checkKeys(overrides) };
+}
+
+/** Throws on any key that is not a HumanConfig field. */
+function checkKeys(overrides: Partial<HumanConfig>): Partial<HumanConfig> {
+  for (const key of Object.keys(overrides)) {
+    if (!(key in DEFAULT_CONFIG)) throw new Error(`Unknown human_config key "${key}"`);
+  }
+  return overrides;
 }
 
 /**
@@ -234,7 +244,7 @@ export function mergeConfig(
   overrides?: Partial<HumanConfig> | null,
 ): HumanConfig {
   if (!overrides) return cfg;
-  return { ...cfg, ...overrides };
+  return { ...cfg, ...checkKeys(overrides) };
 }
 
 
@@ -248,7 +258,7 @@ export function rand(min: number, max: number): number {
 }
 
 /** Random integer in [min, max] (inclusive). */
-export function randInt(min: number, max: number): number {
+function randInt(min: number, max: number): number {
   return Math.floor(rand(min, max + 1));
 }
 
@@ -265,7 +275,7 @@ export function randIntRange(range: [number, number]): number {
 const Z95 = 1.6449; // standard normal 95th percentile
 
 /** Standard normal sample (Box-Muller). */
-export function gauss(): number {
+function gauss(): number {
   let u = 0;
   while (u === 0) u = Math.random();
   return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * Math.random());

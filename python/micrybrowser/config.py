@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import json
 import os
 import platform
 import sys
 from pathlib import Path
 from typing import Any
 
-MANIFEST_TIMEOUT = 15
 # Abort a download that receives no data for this long (the total time is unbounded).
 DOWNLOAD_IDLE_TIMEOUT = 60
 
@@ -73,9 +71,6 @@ _PLATFORMS = {
 
 
 def get_platform_key() -> str:
-    override = os.environ.get("MICRYBROWSER_PLATFORM")
-    if override and override in set(_PLATFORMS.values()):
-        return override
     system = platform.system()
     machine = platform.machine().lower()
     key = _PLATFORMS.get((system, machine))
@@ -85,15 +80,6 @@ def get_platform_key() -> str:
             f"Supported SunBrowser platforms: {', '.join(sorted(set(_PLATFORMS.values())))}"
         )
     return key
-
-
-def get_manifest_url(manifest_url: str | None = None) -> str | None:
-    return manifest_url or os.environ.get("MICRYBROWSER_MANIFEST_URL") or None
-
-
-def get_manifest_path(manifest_path: str | os.PathLike[str] | None = None) -> Path | None:
-    value = manifest_path or os.environ.get("MICRYBROWSER_MANIFEST_PATH")
-    return Path(value) if value else None
 
 
 def get_entry_dir() -> Path:
@@ -138,20 +124,3 @@ def get_executable_relative_path(platform_key: str) -> Path:
 
 def get_executable_path(directory: str | os.PathLike[str], platform_key: str) -> Path:
     return Path(directory) / get_executable_relative_path(platform_key)
-
-
-def get_local_binary_override() -> str | None:
-    return os.environ.get("MICRYBROWSER_BINARY_PATH") or None
-
-
-def normalize_requested_version(version: str | None = None) -> str | None:
-    raw = version if version is not None else os.environ.get("MICRYBROWSER_VERSION")
-    if raw is None:
-        return None
-    value = raw.strip()
-    return value or None
-
-
-def read_json_file(path: str | os.PathLike[str]) -> dict[str, Any]:
-    with open(path, "r", encoding="utf-8") as f:
-        return json.load(f)

@@ -7,8 +7,7 @@
  * humanized (`patchPage`) and otherwise call the original Playwright method.
  * Every humanized method:
  *
- * - accepts the options the original accepts plus `human_config` (and, for
- *   backwards compatibility, HumanConfig keys directly in the options);
+ * - accepts the options the original accepts plus `human_config`;
  * - honours Playwright's semantics for those options (`button`, `clickCount`,
  *   `modifiers`, `position`, `trial`, `force`, `timeout` including page
  *   defaults and `0` = no limit, `strict`);
@@ -62,14 +61,9 @@ function humanFor(kind: Kind, self: any): Human | null {
   return pageOf(kind, self)?._cloakHuman ?? null;
 }
 
-/** Per-call options: Playwright options + `human_config` + legacy direct
- * HumanConfig keys (`{ typing_delay: 30 }`). */
-function opts(h: Human, o: any): Opts {
-  const out: Opts = { ...(o ?? {}) };
-  const direct: Record<string, unknown> = {};
-  for (const k of Object.keys(out)) if (k in h.cfg) { direct[k] = out[k]; delete out[k]; }
-  if (Object.keys(direct).length || out.human_config) out.human_config = { ...direct, ...(out.human_config ?? {}) };
-  return out;
+/** Per-call options: Playwright options + `human_config`. */
+function opts(o: any): Opts {
+  return { ...(o ?? {}) };
 }
 
 const isHandle = (v: any) => !!v && typeof v === 'object' && typeof v.boundingBox === 'function' && '_elementChannel' in v;
@@ -128,7 +122,7 @@ function handlers(kind: Kind): Record<string, Handler> {
   const sel = kind === 'Page' || kind === 'Frame' ? 1 : 0;
   const optArg = (name: string, args: any[]) => args[sel + OPT_INDEX[name]];
   const prep = (name: string, h: Human, self: any, args: any[]) => {
-    const o = opts(h, optArg(name, args));
+    const o = opts(optArg(name, args));
     return { o, ...target(kind, self, args, o) };
   };
 
@@ -182,7 +176,7 @@ function handlers(kind: Kind): Record<string, Handler> {
   };
   if (kind === 'Page' || kind === 'Frame') {
     table.dragAndDrop = async (h, self, args) => {
-      const o = opts(h, args[2]);
+      const o = opts(args[2]);
       const frame = frameOf(kind, self);
       const strict = strictOf(frame, o);
       await h.drag(new Target(frame, args[0], strict), new Target(frame, args[1], strict), o, `${api}.dragAndDrop`);
@@ -195,7 +189,7 @@ function handlers(kind: Kind): Record<string, Handler> {
       await h.type(t, String(rest[0]), o, `${api}.pressSequentially`);
     };
     table.dragTo = async (h, self, args) => {
-      const o = opts(h, args[1]);
+      const o = opts(args[1]);
       const other = args[0];
       await h.drag(new Target(self._frame, self._selector, true), new Target(other._frame, other._selector, true), o, `${api}.dragTo`);
     };
@@ -211,12 +205,12 @@ function handlers(kind: Kind): Record<string, Handler> {
 
 const INPUT_HANDLERS: Record<'Mouse' | 'Keyboard', Record<string, Handler>> = {
   Mouse: {
-    move: (h, _s, [x, y, o]) => h.mouseMove(x, y, o?.steps),
-    click: (h, _s, [x, y, o]) => h.mouseClick(x, y, o?.delay, o?.button, o?.clickCount),
-    dblclick: (h, _s, [x, y, o]) => h.mouseClick(x, y, o?.delay, o?.button, 2),
+    move: (h, _s, [x, y, o]) => h.mouseMove(x, y, o?.steps, o?.human_config),
+    click: (h, _s, [x, y, o]) => h.mouseClick(x, y, o?.delay, o?.button, o?.clickCount, o?.human_config),
+    dblclick: (h, _s, [x, y, o]) => h.mouseClick(x, y, o?.delay, o?.button, 2, o?.human_config),
   },
   Keyboard: {
-    type: (h, _s, [text, o]) => h.keyboardType(String(text), o?.delay),
+    type: (h, _s, [text, o]) => h.keyboardType(String(text), o?.delay, o?.human_config),
   },
 };
 
@@ -281,33 +275,20 @@ export function original(obj: any, name: string): (...a: any[]) => any {
   return obj[name];
 }
 
-/** Oldest playwright-core whose client internals the engine relies on. */
-export const MIN_PLAYWRIGHT = '1.53.0';
-
 function playwrightVersion(): string {
   try {
     return createRequire(import.meta.url)('playwright-core/package.json').version ?? 'unknown';
   } catch { return 'unknown'; }
 }
 
-function versionAtLeast(v: string, min: string): boolean {
-  const a = v.split('.').map((x) => parseInt(x, 10)), b = min.split('.').map((x) => parseInt(x, 10));
-  for (let i = 0; i < b.length; i++) {
-    if ((a[i] ?? 0) !== b[i]) return (a[i] ?? 0) > b[i];
-  }
-  return true;
-}
-
 function unsupported(reason: string): Error {
   return new Error(
-    `micrybrowser humanize requires playwright-core >= ${MIN_PLAYWRIGHT} ` +
+    `micrybrowser humanize cannot drive this playwright-core ` +
     `(installed: ${playwrightVersion()}; ${reason}). Upgrade with: npm install playwright-core@latest`);
 }
 
 function install(page: Page): void {
   const p: any = page;
-  const version = playwrightVersion();
-  if (version !== 'unknown' && !versionAtLeast(version, MIN_PLAYWRIGHT)) throw unsupported('version too old');
   // Internals the engine uses on a real client object (Frame._timeout,
   // Connection._createRemoteObject). Fail loudly when one is missing instead of
   // letting actions fall back to Playwright's own.
@@ -365,8 +346,6 @@ function originals(page: Page): Record<string, (...a: any[]) => any> {
   for (const name of PAGE_ORIGINALS) {
     out[name] = (...a: any[]) => { const f = page.mainFrame(); return original(f, name).apply(f, a); };
   }
-  out.goto = (...a: any[]) => (page.goto as any)(...a);
-  out.isChecked = (...a: any[]) => (page.isChecked as any)(...a);
   const m: any = page.mouse, k: any = page.keyboard;
   for (const n of ['move', 'click', 'dblclick', 'wheel', 'down', 'up']) {
     out[`mouse${n[0].toUpperCase()}${n.slice(1)}`] = original(m, n).bind(m);
@@ -378,7 +357,7 @@ function originals(page: Page): Record<string, (...a: any[]) => any> {
 }
 
 /** Humanize one page. */
-export function patchPage(page: Page, cfg: HumanConfig, cursor: CursorState = new CursorState()): Human {
+function patchPage(page: Page, cfg: HumanConfig, cursor: CursorState = new CursorState()): Human {
   install(page);
   const p: any = page;
   let human: Human = p._cloakHuman;
@@ -387,13 +366,6 @@ export function patchPage(page: Page, cfg: HumanConfig, cursor: CursorState = ne
     Object.defineProperty(p, '_cloakHuman', { value: human, configurable: true, writable: true });
   }
   p._original = originals(page);
-  p._humanCfg = cfg;
-  p._humanCursor = cursor;
-  p._stealth = {
-    evaluate: (expression: string) => human.worlds.evaluate(page.mainFrame(), expression),
-    invalidate: () => human.worlds.invalidate(),
-    getCdpSession: () => human.worlds.session(),
-  };
   if (!cursor.initialized) {
     // Start near the address bar instead of (0, 0).
     cursor.x = rand(cfg.initial_cursor_x[0], cfg.initial_cursor_x[1]);

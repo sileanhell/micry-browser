@@ -5,7 +5,7 @@
 
 import { type HumanConfig, randLog, randLognormal, randRange, sleep } from './config.js';
 
-export const SHIFT_SYMBOLS = new Set([
+const SHIFT_SYMBOLS = new Set([
   '@', '#', '!', '$', '%', '^', '&', '*', '(', ')',
   '_', '+', '{', '}', '|', ':', '"', '<', '>', '?', '~',
 ]);
@@ -27,7 +27,7 @@ export const NEARBY_KEYS: Record<string, string> = {
  * CDP key code for each shift symbol's physical key.
  * Used by Input.dispatchKeyEvent to produce isTrusted=true events.
  */
-export const SHIFT_SYMBOL_CODES: Record<string, string> = {
+const SHIFT_SYMBOL_CODES: Record<string, string> = {
   '!': 'Digit1', '@': 'Digit2', '#': 'Digit3', '$': 'Digit4',
   '%': 'Digit5', '^': 'Digit6', '&': 'Digit7', '*': 'Digit8',
   '(': 'Digit9', ')': 'Digit0', '_': 'Minus', '+': 'Equal',
@@ -48,7 +48,7 @@ const BASE_KEY_CODES: Record<string, string> = {
 
 /** The physical key that types `ch`: "x" and "X" are one key, so are "1" and
  * "!". Used so a key never goes down while it is still held. */
-export function physicalKey(ch: string): string {
+function physicalKey(ch: string): string {
   return SHIFT_SYMBOL_CODES[ch] || BASE_KEY_CODES[ch] || ch.toLowerCase();
 }
 
@@ -56,7 +56,7 @@ export function physicalKey(ch: string): string {
  * Windows virtual key codes for shift symbols.
  * Input.dispatchKeyEvent uses these to match real keyboard behavior.
  */
-export const SHIFT_SYMBOL_KEYCODES: Record<string, number> = {
+const SHIFT_SYMBOL_KEYCODES: Record<string, number> = {
   '!': 49, '@': 50, '#': 51, '$': 52, '%': 53,
   '^': 54, '&': 55, '*': 56, '(': 57, ')': 48,
   '_': 189, '+': 187, '{': 219, '}': 221, '|': 220,
@@ -83,7 +83,7 @@ function hand(ch: string): 'L' | 'R' | null {
 }
 
 /** How much slower / faster than average the press of `ch` follows `prev`. */
-export function gapFactor(prev: string, ch: string): number {
+function gapFactor(prev: string, ch: string): number {
   if (!prev) return 1;
   if (prev === ' ') return 1.3;
   if (ch === ' ') return 0.9;

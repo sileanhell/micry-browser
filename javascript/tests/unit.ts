@@ -7,18 +7,16 @@ import net, { type AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { getPlatformKey, getExecutableRelativePath } from "../src/config.js";
+import { BUNDLED_MANIFEST, getPlatformKey, getExecutableRelativePath } from "../src/config.js";
+import { installBuild } from "../src/download.js";
 import {
   binaryInfo,
   buildAcceptLanguage,
   buildUserAgent,
   customBase64Decode,
   customBase64Encode,
-  loadManifest,
   resolveFingerprint,
   resolveLanguages,
-  resolveBinary,
-  selectEntry,
 } from "../src/index.js";
 import { needsRelay, normalizeProxy, openTunnel, startProxyRelay } from "../src/proxy.js";
 import { createSunBrowserPlan, mergeArgs, webglPresetFor } from "../src/sunbrowser.js";
@@ -89,32 +87,27 @@ test("persistent profile keeps fingerprint identity across launches", () => {
   }
 });
 
-test("bundled manifest pins a complete build for every platform", async () => {
-  const manifest = await loadManifest();
-  expect(manifest.schema).toBe(1);
+test("bundled manifest pins a complete build for every platform", () => {
+  expect(BUNDLED_MANIFEST.schema).toBe(1);
   for (const platform of ["windows-x64", "linux-x64"] as const) {
-    const entry = selectEntry(manifest, platform);
+    const entry = BUNDLED_MANIFEST.platforms[platform];
     expect(entry.kernel).toMatch(/^\d+$/);
     expect(entry.url).toMatch(/\.zip$/);
     expect(entry.md5).toMatch(/^[0-9a-f]{32}$/);
     expect(entry.chrome_version?.split(".")[0]).toBe(entry.kernel);
   }
-  const entry = selectEntry(manifest, "windows-x64");
-  expect(selectEntry(manifest, "windows-x64", entry.kernel).release).toBe(entry.release);
-  expect(() => selectEntry(manifest, "windows-x64", "999")).toThrow();
-  expect(() => selectEntry(manifest, "macos-arm64" as never)).toThrow();
 });
 
 test("binaryInfo reports cache state without downloading", async () => {
   const dir = tempDir("micry-info-");
   try {
     const platform = getPlatformKey();
-    const entry = selectEntry(await loadManifest(), platform);
+    const entry = BUNDLED_MANIFEST.platforms[platform];
     const info = await binaryInfo({ cacheDir: dir });
     expect(info.platform).toBe(platform);
     expect(info.kernel).toBe(entry.kernel);
     expect(info.installed).toBe(false);
-    expect(info.binaryPath?.endsWith(getExecutableRelativePath(platform))).toBe(true);
+    expect(info.binaryPath.endsWith(getExecutableRelativePath(platform))).toBe(true);
     expect(info.downloadUrl).toBe(entry.url);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -305,18 +298,16 @@ test("caller feature switches merge with ours instead of replacing them", () => 
   expect(args).toEqual(["--disable-features=A,C,D", "--lang=de", "--enable-features=B:p/1", "about:blank"]);
 });
 
-/** Cache dir + manifest pinning a one-file SunBrowser archive served from `url`. */
+/** Cache dir + build entry for a one-file SunBrowser archive served from `url`. */
 function fakeBuild(dir: string, url: string) {
   const platform = getPlatformKey();
   const exe = getExecutableRelativePath(platform).split(path.sep).join("/");
   const archive = storedZip([{ name: exe, data: "#!/bin/sh\n", mode: 0o100755 }]);
   const md5 = crypto.createHash("md5").update(archive).digest("hex");
-  const manifestPath = path.join(dir, "manifest.json");
   const entry = { platform, system: "test", kernel: "1", release: "2", url, md5, chrome_version: "1.0.0.0" };
-  fs.writeFileSync(manifestPath, JSON.stringify({ schema: 1, platforms: { [platform]: entry } }));
   const platformDir = path.join(dir, "browsers", platform);
   fs.mkdirSync(platformDir, { recursive: true });
-  return { platform, archive, md5, manifestPath, platformDir, installDir: path.join(platformDir, "1-2") };
+  return { platform, archive, md5, entry, platformDir, installDir: path.join(platformDir, "1-2") };
 }
 
 test("first install resumes a partial download, takes over a dead installer's lock and cleans up", async () => {
@@ -341,7 +332,7 @@ test("first install resumes a partial download, takes over a dead installer's lo
     const deadPid = spawnSync(process.execPath, ["-e", ""]).pid;
     fs.writeFileSync(`${build.installDir}.lock`, `${deadPid}@${os.hostname()}`);
 
-    const { binaryPath } = await resolveBinary({ manifestPath: build.manifestPath, cacheDir: dir });
+    const binaryPath = await installBuild(build.entry, build.platform, dir);
 
     expect(ranges).toEqual([`bytes=${half}-`]);
     expect(binaryPath).toBe(path.join(build.installDir, getExecutableRelativePath(build.platform)));
@@ -360,7 +351,7 @@ test("a second installer waits for the lock holder instead of downloading", asyn
     // Port 9 (discard) refuses connections: any download attempt would fail the test.
     const build = fakeBuild(dir, "http://127.0.0.1:9/build.zip");
     fs.writeFileSync(`${build.installDir}.lock`, `${process.pid}@${os.hostname()}`);
-    const waiting = resolveBinary({ manifestPath: build.manifestPath, cacheDir: dir });
+    const waiting = installBuild(build.entry, build.platform, dir);
     // Real time on purpose: the waiter polls the lock file on the platform clock;
     // this gives it time to start (and to fail by downloading, if it would).
     await Bun.sleep(300);
@@ -369,7 +360,7 @@ test("a second installer waits for the lock holder instead of downloading", asyn
     fs.mkdirSync(path.dirname(exe), { recursive: true });
     fs.writeFileSync(exe, "#!/bin/sh\n", { mode: 0o755 });
     fs.writeFileSync(path.join(build.installDir, ".micrybrowser-complete"), build.md5);
-    const { binaryPath } = await waiting;
+    const binaryPath = await waiting;
     expect(binaryPath).toBe(exe);
     // The waiter must not touch the holder's lock.
     expect(fs.existsSync(`${build.installDir}.lock`)).toBe(true);
@@ -400,6 +391,46 @@ test("SunBrowser args override Playwright feature list without disabling MediaRo
   } finally {
     await plan.cleanup();
   }
+});
+
+test("stealthArgs: false keeps the host fingerprint but still applies userAgent and locale", async () => {
+  const base = { googleDocsOffline: false, stealthArgs: false } as const;
+  await expect(
+    createSunBrowserPlan({ options: { ...base, screen: [800, 600] }, platform: "linux-x64", chromeVersion: "158.0.8127.37", headless: true })
+  ).rejects.toThrow("remove screen");
+  const dir = tempDir("micry-nostealth-");
+  try {
+    const plan = await createSunBrowserPlan({
+      options: { ...base, userAgent: "UA", locale: "de-DE" },
+      platform: "linux-x64",
+      chromeVersion: "158.0.8127.37",
+      headless: true,
+      userDataDir: dir,
+    });
+    await plan.cleanup();
+    expect(plan.args).toContain("--user-agent=UA");
+    expect(plan.args).toContain("--lang=de-DE");
+    expect(plan.args.some((arg) => arg.startsWith("--extended-parameters="))).toBe(false);
+    expect(fs.readdirSync(dir)).toEqual([]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("webrtc is disabled by default and kept with \"native\"", async () => {
+  const paramsOf = async (webrtc?: "native") => {
+    const plan = await createSunBrowserPlan({
+      options: { googleDocsOffline: false, webrtc },
+      platform: "linux-x64",
+      chromeVersion: "158.0.8127.37",
+      headless: true,
+    });
+    await plan.cleanup();
+    const prefix = "--extended-parameters=";
+    return JSON.parse(customBase64Decode(plan.args.find((arg) => arg.startsWith(prefix))!.slice(prefix.length)));
+  };
+  expect((await paramsOf()).DisableWebRTC).toBe(true);
+  expect((await paramsOf("native")).DisableWebRTC).toBeUndefined();
 });
 
 test("profiles report a real platform GPU through WebGLFP unless webgl is native", async () => {

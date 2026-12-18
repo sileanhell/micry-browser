@@ -74,8 +74,6 @@ jobs:
         run: python -m pip install -e ./python
       - name: Quick detection smoke (local fingerprint + humanize)
         shell: bash
-        env:
-          MICRYBROWSER_PLATFORM: ${{ matrix.platform }}
         run: |
           (cd javascript && bun tests/detection.ts --quick)
           (cd python && python tests/detection_test.py --quick)

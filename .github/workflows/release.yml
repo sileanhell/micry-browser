@@ -93,29 +93,29 @@ jobs:
         run: python -m playwright install-deps chromium
       - name: Unit tests
         shell: bash
-        env:
-          MICRYBROWSER_PLATFORM: ${{ matrix.platform }}
         run: |
           (cd javascript && bun run test:unit)
           (cd python && python -m pytest -q)
+      # After the unit tests: they check the committed manifest, which pins Chrome versions.
+      - name: Put manifest to test into the packages
+        run: python scripts/release.py stage --manifest test-manifest.json
       - name: Detection suites (JS + Python)
         id: detect
         shell: bash
         env:
-          MICRYBROWSER_PLATFORM: ${{ matrix.platform }}
-          MICRYBROWSER_MANIFEST_PATH: ${{ github.workspace }}/test-manifest.json
+          PLATFORM: ${{ matrix.platform }}
         run: |
           mkdir -p results
           js=0; py=0; combined=0
           (cd javascript && bun tests/detection.ts --output "$GITHUB_WORKSPACE/results/js.json") || js=$?
           (cd python && python tests/detection_test.py --output "$GITHUB_WORKSPACE/results/py.json") || py=$?
-          python scripts/combine_results.py --platform "$MICRYBROWSER_PLATFORM" \
+          python scripts/combine_results.py --platform "$PLATFORM" \
             --js results/js.json --py results/py.json \
-            --output "results/$MICRYBROWSER_PLATFORM.json" || combined=$?
+            --output "results/$PLATFORM.json" || combined=$?
           echo "exit codes: js=$js python=$py combined=$combined"
           [ "$js$py$combined" = "000" ]
-          chrome=$(python -c "import json, sys; print(json.load(open(sys.argv[1]))['chrome_version'] or '')" "results/$MICRYBROWSER_PLATFORM.json")
-          echo "chrome_${MICRYBROWSER_PLATFORM//-/_}=$chrome" >> "$GITHUB_OUTPUT"
+          chrome=$(python -c "import json, sys; print(json.load(open(sys.argv[1]))['chrome_version'] or '')" "results/$PLATFORM.json")
+          echo "chrome_${PLATFORM//-/_}=$chrome" >> "$GITHUB_OUTPUT"
 
   commit:
     needs: [plan, test]

@@ -1,5 +1,5 @@
 /**
- * Manifest fetching, binary download, cache and verification for SunBrowser.
+ * SunBrowser build of this package release: download, cache and verification.
  */
 
 import crypto from "node:crypto";
@@ -15,20 +15,14 @@ import { setTimeout as sleep } from "node:timers/promises";
 import {
   BUNDLED_MANIFEST,
   DOWNLOAD_IDLE_TIMEOUT_MS,
-  MANIFEST_TIMEOUT_MS,
   getBinaryDir,
   getCacheDir,
   getDownloadCacheDir,
   getExecutablePath,
-  getLocalBinaryOverride,
-  getManifestPath,
-  getManifestUrl,
   getPlatformKey,
-  normalizeRequestedVersion,
-  readJsonFile,
   type PlatformKey,
 } from "./config.js";
-import type { BinaryInfo, Manifest, ManifestPlatformEntry } from "./types.js";
+import type { BinaryInfo, ManifestPlatformEntry } from "./types.js";
 import { WRAPPER_VERSION } from "./version.js";
 import { extractZip } from "./zip.js";
 
@@ -39,52 +33,9 @@ export class BinaryVerificationError extends Error {
   }
 }
 
-const manifestCache = new Map<string, Manifest>();
-
-async function fetchJson(url: string, timeoutMs: number): Promise<Manifest> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, {
-      signal: controller.signal,
-      headers: { "user-agent": `micrybrowser/${WRAPPER_VERSION}`, accept: "application/json" },
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
-    return (await res.json()) as Manifest;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-type ManifestOptions = { manifestUrl?: string; manifestPath?: string };
-
-/** Explicit manifest path, then explicit URL, then the manifest bundled with the package. */
-export async function loadManifest(options?: ManifestOptions): Promise<Manifest> {
-  const localPath = getManifestPath(options);
-  if (localPath) return readJsonFile<Manifest>(localPath);
-  const url = getManifestUrl(options);
-  if (!url) return BUNDLED_MANIFEST;
-  const cached = manifestCache.get(url);
-  if (cached) return cached;
-  const manifest = await fetchJson(url, MANIFEST_TIMEOUT_MS);
-  if (!manifest?.platforms) throw new Error(`Invalid micrybrowser manifest at ${url}: missing platforms`);
-  manifestCache.set(url, manifest);
-  return manifest;
-}
-
-export function selectEntry(manifest: Manifest, platform: PlatformKey, requestedVersion?: string): ManifestPlatformEntry {
-  const entry = manifest.platforms?.[platform];
-  if (!entry) {
-    throw new Error(`Manifest has no SunBrowser build for ${platform}`);
-  }
-  const pin = normalizeRequestedVersion(requestedVersion);
-  if (!pin) return entry;
-  if (entry.kernel === pin || entry.release === pin || entry.chrome_version === pin) return entry;
-  // Allow a pinned manifest that contains a platform-specific map? Keep strict.
-  throw new Error(
-    `Requested SunBrowser version ${pin} is not available for ${platform} ` +
-      `(manifest has kernel ${entry.kernel}, release ${entry.release})`
-  );
+/** Chrome version of a build. Release candidates under test carry only the kernel. */
+export function buildChromeVersion(entry: ManifestPlatformEntry): string {
+  return entry.chrome_version ?? `${entry.kernel}.0.0.0`;
 }
 
 function md5File(file: string): Promise<string> {
@@ -310,34 +261,28 @@ async function pruneCache(keepDir: string, cacheDir: string | undefined): Promis
 }
 
 export interface EnsureBinaryOptions {
-  browserVersion?: string;
-  manifestUrl?: string;
-  manifestPath?: string;
   cacheDir?: string;
 }
 
 export interface ResolvedBinary {
   binaryPath: string;
   platform: PlatformKey;
-  entry: ManifestPlatformEntry | null;
+  entry: ManifestPlatformEntry;
 }
 
 export async function resolveBinary(options: EnsureBinaryOptions = {}): Promise<ResolvedBinary> {
   const platform = getPlatformKey();
-  const override = getLocalBinaryOverride();
-  if (override) {
-    let entry: ManifestPlatformEntry | null = null;
-    try {
-      const manifest = await loadManifest(options);
-      entry = selectEntry(manifest, platform, options.browserVersion);
-    } catch {
-      entry = null;
-    }
-    return { binaryPath: override, platform, entry };
-  }
-  const manifest = await loadManifest(options);
-  const entry = selectEntry(manifest, platform, options.browserVersion);
-  const installDir = getBinaryDir(platform, entry.kernel, entry.release, options.cacheDir);
+  const entry = BUNDLED_MANIFEST.platforms[platform];
+  return { binaryPath: await installBuild(entry, platform, options.cacheDir), platform, entry };
+}
+
+/** Download and unpack `entry` into the cache unless it is installed; returns its executable. */
+export async function installBuild(
+  entry: ManifestPlatformEntry,
+  platform: PlatformKey,
+  cacheDir: string | undefined
+): Promise<string> {
+  const installDir = getBinaryDir(platform, entry.kernel, entry.release, cacheDir);
   const binaryPath = getExecutablePath(installDir, platform);
   const installed = () => isInstalled(installDir, entry, platform);
   if (await installed()) {
@@ -349,17 +294,17 @@ export async function resolveBinary(options: EnsureBinaryOptions = {}): Promise<
     if (release) {
       try {
         if (!(await installed())) {
-          const archive = await downloadArchive(entry, options.cacheDir);
+          const archive = await downloadArchive(entry, cacheDir);
           await installFromArchive(archive, entry, platform, installDir);
           await fsp.rm(archive, { force: true });
-          await pruneCache(installDir, options.cacheDir);
+          await pruneCache(installDir, cacheDir);
         }
       } finally {
         await release();
       }
     }
   }
-  return { binaryPath, platform, entry };
+  return binaryPath;
 }
 
 export async function ensureBinary(options: EnsureBinaryOptions = {}): Promise<string> {
@@ -368,26 +313,17 @@ export async function ensureBinary(options: EnsureBinaryOptions = {}): Promise<s
 
 export async function binaryInfo(options: EnsureBinaryOptions = {}): Promise<BinaryInfo> {
   const platform = getPlatformKey();
-  let entry: ManifestPlatformEntry | undefined;
-  try {
-    const manifest = await loadManifest(options);
-    entry = selectEntry(manifest, platform, options.browserVersion);
-  } catch {
-    // report unavailable manifest gracefully
-  }
-  const installDir = entry ? getBinaryDir(platform, entry.kernel, entry.release, options.cacheDir) : null;
-  const exe = installDir ? getExecutablePath(installDir, platform) : null;
-  const installed = entry && installDir ? await isInstalled(installDir, entry, platform) : false;
+  const entry = BUNDLED_MANIFEST.platforms[platform];
+  const installDir = getBinaryDir(platform, entry.kernel, entry.release, options.cacheDir);
   return {
-    version: entry ? entry.chrome_version ?? entry.kernel : null,
-    kernel: entry?.kernel ?? null,
-    release: entry?.release ?? null,
+    version: entry.chrome_version ?? entry.kernel,
+    kernel: entry.kernel,
+    release: entry.release,
     platform,
-    binaryPath: exe,
-    installed,
-    cacheDir: installDir,
-    downloadUrl: entry?.url ?? null,
-    manifestSource: getManifestPath(options) ?? getManifestUrl(options) ?? "bundled",
+    binaryPath: getExecutablePath(installDir, platform),
+    installed: await isInstalled(installDir, entry, platform),
+    installDir,
+    downloadUrl: entry.url,
   };
 }
 
@@ -395,6 +331,5 @@ export async function clearCache(options: { cacheDir?: string } = {}): Promise<v
   const dir = getCacheDir(options);
   await fsp.rm(path.join(dir, "browsers"), { recursive: true, force: true });
   await fsp.rm(path.join(dir, "downloads"), { recursive: true, force: true });
-  await fsp.rm(path.join(dir, "tmp"), { recursive: true, force: true });
   await fsp.rm(path.join(dir, "extensions"), { recursive: true, force: true });
 }

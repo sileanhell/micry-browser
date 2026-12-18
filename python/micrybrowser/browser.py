@@ -13,7 +13,7 @@ from typing import Any
 
 from ._driver_patch import acquire_sync_playwright, driver_preload, release_sync_playwright
 from .config import ignore_default_args
-from .download import resolve_binary
+from .download import build_chrome_version, resolve_binary
 from .geoip import resolve_geoip_async, resolve_geoip_sync
 from .sunbrowser import create_sunbrowser_plan
 from .human.config import HumanPreset, resolve_config
@@ -59,9 +59,6 @@ _LAUNCH_KWARG_KEYS = (
     "human_config",
     "extension_paths",
     "google_docs_offline",
-    "browser_version",
-    "manifest_url",
-    "manifest_path",
     "cache_dir",
     "fingerprint",
     "screen",
@@ -93,9 +90,6 @@ def _normalize_launch_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
         "human_config": None,
         "extension_paths": None,
         "google_docs_offline": True,
-        "browser_version": None,
-        "manifest_url": None,
-        "manifest_path": None,
         "cache_dir": None,
         "fingerprint": None,
         "screen": None,
@@ -161,17 +155,13 @@ def _prepare(
     user_data_dir: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Return (SunBrowser plan, Playwright launch kwargs). Blocking: may download SunBrowser."""
+    if "executable_path" in extra_launch_kwargs:
+        raise TypeError(
+            "micrybrowser runs only the SunBrowser build of its release; executable_path is not supported"
+        )
     geo = geo or {}
-    binary_path, platform_key, entry = resolve_binary(
-        browser_version=options["browser_version"],
-        manifest_url=options["manifest_url"],
-        manifest_path=options["manifest_path"],
-        cache_dir=options["cache_dir"],
-    )
-    chrome_version = (
-        (entry or {}).get("chrome_version")
-        or (f"{(entry or {}).get('kernel')}.0.0.0" if entry else "158.0.0.0")
-    )
+    binary_path, platform_key, entry = resolve_binary(options["cache_dir"])
+    chrome_version = build_chrome_version(entry)
     plan = create_sunbrowser_plan(
         platform_key=platform_key,
         chrome_version=chrome_version,
@@ -206,7 +196,6 @@ def _prepare(
         remove_config()
 
     plan["cleanup"] = cleanup
-    plan["chrome_version"] = chrome_version
     _register_cleanup(cleanup)
     return plan, _plan_to_playwright_options(plan, binary_path, platform_key, options, extra_launch_kwargs)
 
@@ -240,7 +229,8 @@ class _PersistentBrowserSync:
         self._plan = plan
         self._launch_options = launch_options
         self._spare_options = spare_options
-        self._version = str(plan.get("chrome_version") or "")
+        # Version of the running SunBrowser, taken from its first process.
+        self._version = ""
         self._contexts: list[Any] = []
         self._spare_context: Any = None
         self._profile_dirs: set[str] = set()
@@ -278,6 +268,8 @@ class _PersistentBrowserSync:
 
     def _track_context(self, context: Any, directory: str) -> None:
         self._profile_dirs.add(directory)
+        if not self._version and context.browser is not None:
+            self._version = context.browser.version
         orig_close = context.close
 
         def close(*args: Any, **kwargs: Any) -> Any:
@@ -296,8 +288,10 @@ class _PersistentBrowserSync:
     def _launch_context(self, options: dict[str, Any]) -> Any:
         directory = tempfile.mkdtemp(prefix="micrybrowser-profile-")
         try:
+            # Context options never pick another browser.
             context = self._playwright.chromium.launch_persistent_context(
-                directory, **{**self._launch_options, **options}
+                directory,
+                **{**self._launch_options, **options, "executable_path": self._launch_options["executable_path"]},
             )
         except BaseException:
             shutil.rmtree(directory, ignore_errors=True)
@@ -374,7 +368,8 @@ class _PersistentBrowserAsync:
         self._plan = plan
         self._launch_options = launch_options
         self._spare_options = spare_options
-        self._version = str(plan.get("chrome_version") or "")
+        # Version of the running SunBrowser, taken from its first process.
+        self._version = ""
         self._contexts: list[Any] = []
         self._spare_context: Any = None
         self._profile_dirs: set[str] = set()
@@ -412,6 +407,8 @@ class _PersistentBrowserAsync:
 
     def _track_context(self, context: Any, directory: str) -> None:
         self._profile_dirs.add(directory)
+        if not self._version and context.browser is not None:
+            self._version = context.browser.version
         orig_close = context.close
 
         async def close(*args: Any, **kwargs: Any) -> Any:
@@ -430,8 +427,10 @@ class _PersistentBrowserAsync:
     async def _launch_context(self, options: dict[str, Any]) -> Any:
         directory = tempfile.mkdtemp(prefix="micrybrowser-profile-")
         try:
+            # Context options never pick another browser.
             context = await self._playwright.chromium.launch_persistent_context(
-                directory, **{**self._launch_options, **options}
+                directory,
+                **{**self._launch_options, **options, "executable_path": self._launch_options["executable_path"]},
             )
         except BaseException:
             shutil.rmtree(directory, ignore_errors=True)
@@ -595,7 +594,7 @@ def _launch(kwargs: dict[str, Any], context_kwargs: dict[str, Any] | None = None
     try:
         geo = resolve_geoip_sync(options["proxy"]) if options["geoip"] else None
         plan, launch_options = _prepare(options, geo, extra)
-        if plan["fingerprint"]["extensions"]:
+        if plan["extensions"]:
             browser = _PersistentBrowserSync(
                 shared["playwright"], shared, plan, launch_options, _normalize_new_context_kwargs(context_kwargs or {})
             )
@@ -636,7 +635,7 @@ async def _launch_async(kwargs: dict[str, Any], context_kwargs: dict[str, Any] |
     try:
         with driver_preload():
             pw = await async_playwright().start()
-        if plan["fingerprint"]["extensions"]:
+        if plan["extensions"]:
             browser = _PersistentBrowserAsync(
                 pw, plan, launch_options, _normalize_new_context_kwargs(context_kwargs or {})
             )

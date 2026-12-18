@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 import random
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal, Tuple, TypedDict
 
 # ---------------------------------------------------------------------------
@@ -78,7 +78,8 @@ class HumanConfig:
     # is log-normal and depends on the letters (other hand: faster, same
     # finger: slower, after a space: slower).
     typing_delay: float = 150
-    # How much the gap varies (ms); 0 = always exactly typing_delay.
+    # How much the gap varies (ms); 0 = no random spread (the letter-pair
+    # factor and thinking pauses still apply).
     typing_delay_spread: float = 70
     # Chance of a thinking pause before a word (a tenth of it inside a word).
     typing_pause_chance: float = 0.15
@@ -147,6 +148,7 @@ class HumanConfig:
 
     # Idle micro-movements between actions (opt-in, adds latency)
     idle_between_actions: bool = False
+    # Duration of the idle step, in SECONDS (all other timings are ms).
     idle_between_duration: Range = (0.3, 0.8)
 
 
@@ -167,6 +169,8 @@ def _careful_config() -> HumanConfig:
         key_hold=(70, 190),
         field_switch_delay=(1000, 2000),
         mistype_chance=0.05,
+        mistype_delay_notice=(150, 400),
+        mistype_delay_correct=(80, 200),
         # Mouse — slower, more precise
         mouse_time_base=220,
         mouse_time_per_bit=95,
@@ -209,18 +213,22 @@ def resolve_config(
 
     Raises:
         ValueError: If preset is not a recognized name.
+        TypeError: If an override key is not a HumanConfig field.
     """
     if preset not in _PRESETS:
         raise ValueError(
             f"Unknown humanize preset {preset!r}. "
             f"Valid presets: {', '.join(sorted(_PRESETS.keys()))}"
         )
-    base = _PRESETS[preset]
-    if not overrides:
-        return HumanConfig(**{k: getattr(base, k) for k in base.__dataclass_fields__})
-    merged = {k: getattr(base, k) for k in base.__dataclass_fields__}
-    merged.update(overrides)
-    return HumanConfig(**merged)
+    return merge_config(_PRESETS[preset], overrides) if overrides else replace(_PRESETS[preset])
+
+
+def _check_keys(overrides: dict) -> dict:
+    """Raise on any key that is not a HumanConfig field."""
+    for key in overrides:
+        if key not in HumanConfig.__dataclass_fields__:
+            raise TypeError(f"Unknown human_config key {key!r}")
+    return overrides
 
 
 def merge_config(base: HumanConfig, overrides: dict | None) -> HumanConfig:
@@ -231,15 +239,11 @@ def merge_config(base: HumanConfig, overrides: dict | None) -> HumanConfig:
     so the same page can use different timings for different inputs without
     re-patching.
 
-    Unknown keys are ignored silently to keep this forgiving for callers.
+    Raises TypeError on a key that is not a HumanConfig field.
     """
     if not overrides:
         return base
-    merged = {k: getattr(base, k) for k in base.__dataclass_fields__}
-    for k, v in overrides.items():
-        if k in base.__dataclass_fields__:
-            merged[k] = v
-    return HumanConfig(**merged)
+    return replace(base, **_check_keys(overrides))
 
 
 # ---------------------------------------------------------------------------

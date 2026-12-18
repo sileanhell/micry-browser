@@ -28,7 +28,7 @@ def _bezier(p0: Point, p1: Point, p2: Point, p3: Point, t: float) -> Point:
     )
 
 
-def _random_control_points(start: Point, end: Point, curvature: float = 0.3) -> Tuple[Point, Point]:
+def _random_control_points(start: Point, end: Point, curvature: float) -> Tuple[Point, Point]:
     dx = end.x - start.x
     dy = end.y - start.y
     dist = math.hypot(dx, dy) or 1

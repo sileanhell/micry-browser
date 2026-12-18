@@ -22,7 +22,7 @@ import asyncio
 import math
 import random
 import time
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, NoReturn, Optional, Sequence, Tuple
 
 from playwright._impl._errors import Error, TimeoutError
 try:  # playwright >= 1.65
@@ -224,7 +224,8 @@ class _Typist:
                 await self._shift(False)
         await self._wait(at)
         self.last_press = max(at, time.monotonic())
-        hold = (self.delay if self.delay is not None and self.delay < key_hold(cfg) else key_hold(cfg)) / 1000
+        hold0 = key_hold(cfg)
+        hold = (self.delay if self.delay is not None and self.delay < hold0 else hold0) / 1000
         up_at = self.last_press + hold
         if text_only:
             # Non-ASCII text has no key: it arrives as one input, like an IME.
@@ -306,6 +307,15 @@ class Human:
         """Deadline for an action; nested sub-actions share their caller's."""
         d = opts.get("_deadline")
         return d if d is not None else _Deadline(self.timeout(target.frame, opts.get("timeout")))
+
+    async def begin(self, target: Target, opts: dict, cfg: HumanConfig) -> "_Deadline":
+        """Start an action: a top-level one (no caller deadline) first idles,
+        then gets its deadline; a nested sub-action shares its caller's."""
+        d = opts.get("_deadline")
+        if d is not None:
+            return d
+        await self.idle(cfg)
+        return self.deadline(target, opts)
 
     async def platform(self) -> str:
         """Persona platform (``navigator.platform`` read in the isolated world)."""
@@ -746,15 +756,12 @@ class Human:
         if opts.get("steps"):
             cfg = merge_config(cfg, {"mouse_min_steps": int(opts["steps"]), "mouse_max_steps": int(opts["steps"]),
                                      "mouse_overshoot_chance": 0.0})
-        deadline = self.deadline(target, opts)
+        deadline = await self.begin(target, opts, cfg)
         force = bool(opts.get("force"))
         trial = bool(opts.get("trial"))
         position = opts.get("position")
         no_scroll = opts.get("scroll") == "none"
         await self.ensure_cursor(cfg)
-        if not (opts.get("_nested") or opts.get("_deadline")):
-            await self.idle(cfg)
-        done: Dict[str, Any] = {}
 
         async def attempt() -> Resolved:
             r = await self._attempt_states(target, states, force)
@@ -790,7 +797,6 @@ class Human:
                 raise StaleElement()
             if not force:
                 await self._hit(r, self.cursor.x, self.cursor.y)
-            done["is_input"] = is_input
             if action is not None:
                 await action(r, self.cursor.x, self.cursor.y, cfg)
             return r
@@ -867,35 +873,35 @@ class Human:
         await self.click(target, {"_deadline": deadline, "force": opts.get("force"),
                                   "human_config": opts.get("human_config")}, api=api)
         info = await self.worlds.call(r.frame, "info", r.id)
-        if info["focused"] or await self._focus_by_tab(r):
+        if info["focused"] or await self._focus_moved_into(r):
             return r, True
         if require_focus:
             raise Error(f"{api}: Error: element did not receive focus when clicked "
                         f"(it may not be focusable): {info['preview']}")
         return r, False
 
-    async def _focus_by_tab(self, r: Resolved) -> bool:
-        """The click landed but focus went elsewhere (a focusable child or a
-        label-less wrapper). Accept focus that moved into the target."""
+    async def _focus_moved_into(self, r: Resolved) -> bool:
+        """The click landed but focus went to a focusable child: accept it."""
         act = await self.worlds.call(r.frame, "activeValue")
         return bool(act.get("tag")) and await self.worlds.evaluate(
             r.frame, f"(() => {{ const e = {HELPERS}.el({r.id}); const a = document.activeElement;"
                      f" return !!a && (e === a || e.contains(a)); }})()")
 
-    async def caret_to_end(self, r: Resolved) -> None:
+    async def caret_to_end(self, r: Resolved, cfg: HumanConfig) -> None:
         info = await self.worlds.call(r.frame, "info", r.id)
         if info["tag"] == "input":
             if not await self.worlds.call(r.frame, "caretAtEnd", r.id):
-                await self.press_key("End")
+                await self.press_key("End", cfg)
         else:
-            await self.press_key("Control+End")
+            await self.press_key("Control+End", cfg)
         await sleep_ms(rand(20, 60))
 
     async def press(self, target: Target, key: str, opts: dict, api: str = "press") -> None:
-        deadline = self.deadline(target, opts)
+        cfg = self.call_cfg(opts.get("human_config"))
+        deadline = await self.begin(target, opts, cfg)
         await self.focus_element(target, opts, api, deadline, require_focus=False)
         await sleep_ms(rand(50, 150))
-        await self.press_key(await self._keys(key), delay=opts.get("delay"))
+        await self.press_key(await self._keys(key), cfg, opts.get("delay"))
 
     async def _keys(self, key: str) -> str:
         if "ControlOrMeta" in key:
@@ -904,18 +910,18 @@ class Human:
 
     async def type(self, target: Target, text: str, opts: dict, api: str = "type") -> None:
         cfg = self.call_cfg(opts.get("human_config"))
-        deadline = self.deadline(target, opts)
+        deadline = await self.begin(target, opts, cfg)
         await sleep_ms(rand_range(cfg.field_switch_delay))
         r, clicked_in = await self.focus_element(target, opts, api, deadline, require_focus=False)
         if clicked_in:
-            await self.caret_to_end(r)
+            await self.caret_to_end(r, cfg)
         await sleep_ms(rand(100, 250))
         info = await self.worlds.call(r.frame, "info", r.id)
         await self.type_text(text, cfg, r.frame, info, opts.get("delay"))
 
     async def fill(self, target: Target, value: str, opts: dict, api: str = "fill") -> None:
         cfg = self.call_cfg(opts.get("human_config"))
-        deadline = self.deadline(target, opts)
+        deadline = await self.begin(target, opts, cfg)
         force = bool(opts.get("force"))
         r = await self.wait_for(target, INPUT_STATES, deadline, api, force)
         info = await self.worlds.call(r.frame, "info", r.id)
@@ -933,7 +939,7 @@ class Human:
             if info["type"] == "range":
                 await self.set_range(target, r, value, opts, api, cfg, deadline)
             elif info["type"] == "color":
-                await self.set_color(target, r, value, opts, api, cfg, deadline)
+                self.set_color(api)
             else:
                 await self.set_datetime(target, r, info["type"], value, opts, api, cfg, deadline)
             return
@@ -942,22 +948,22 @@ class Human:
         await sleep_ms(rand(100, 250))
         info = await self.worlds.call(r.frame, "info", r.id)
         if info["value"]:
-            await self.press_key(await self.select_all_key())
+            await self.press_key(await self.select_all_key(), cfg)
             await sleep_ms(rand(30, 80))
-            await self.press_key("Backspace")
+            await self.press_key("Backspace", cfg)
             await sleep_ms(rand(50, 150))
             info = await self.worlds.call(r.frame, "info", r.id)
             if info["value"]:
                 # Some widgets ignore select-all; clear what is left by keys.
-                await self.caret_to_end(r)
+                await self.caret_to_end(r, cfg)
                 for _ in range(len(info["value"])):
-                    await self.press_key("Backspace")
+                    await self.press_key("Backspace", cfg)
                     await sleep_ms(rand(15, 40))
         if value:
             await self.type_text(value, cfg, r.frame, info, None)
 
     async def set_checked(self, target: Target, checked: bool, opts: dict, api: str) -> None:
-        deadline = self.deadline(target, opts)
+        deadline = await self.begin(target, opts, self.call_cfg(opts.get("human_config")))
         r = await self.wait_for(target, CLICK_STATES, deadline, api, bool(opts.get("force")))
         state = await self.worlds.call(r.frame, "checked", r.id)
         if "error" in state:
@@ -1006,7 +1012,7 @@ class Human:
                 # person scrolling through the names.
                 diff = int(parts["month"]) - int(current["month"])
                 for _ in range(abs(diff)):
-                    await self.press_key("ArrowUp" if diff > 0 else "ArrowDown")
+                    await self.press_key("ArrowUp" if diff > 0 else "ArrowDown", cfg)
                     await sleep_ms(rand(60, 140))
             elif kind == "ampm":
                 await self._type_char("P" if parts["hour24"] >= 12 else "A", cfg)
@@ -1020,7 +1026,7 @@ class Human:
                         # gap inside a segment short (pauses go between parts).
                         await sleep_ms(min(450.0, max(40.0, key_gap(cfg, ch, digits[j + 1]) - key_hold(cfg))))
             if i < len(segs) - 1 and not fields.segment_auto_advances(kind, parts, input_type):
-                await self.press_key("ArrowRight")
+                await self.press_key("ArrowRight", cfg)
             await sleep_ms(rand(60, 160))
         got = await self.worlds.call(r.frame, "value", r.id)
         if got != value:
@@ -1049,7 +1055,7 @@ class Human:
                 break
             up = cur < want
             key = ("ArrowRight" if up else "ArrowLeft") if not info["rtl"] else ("ArrowLeft" if up else "ArrowRight")
-            await self.press_key(key)
+            await self.press_key(key, cfg)
             await sleep_ms(rand(40, 110))
             if float(await self.worlds.call(r.frame, "value", r.id)) == cur:
                 break  # cannot move further (min/max reached)
@@ -1065,8 +1071,7 @@ class Human:
             v = min(info["max"], v)
         return v
 
-    async def set_color(self, target: Target, r: Resolved, value: str, opts: dict, api: str,
-                        cfg: HumanConfig, deadline: _Deadline) -> None:
+    def set_color(self, api: str) -> NoReturn:
         """<input type=color> opens an OS colour dialog that page input cannot
         drive. Playwright sets the value; doing that silently would hide a
         robot-only path, so refuse instead."""
@@ -1080,7 +1085,7 @@ class Human:
         moved with arrow keys + Enter; a list box gets clicks on the options
         (Ctrl/Cmd-click to add more in a multi-select)."""
         cfg = self.call_cfg(opts.get("human_config"))
-        deadline = self.deadline(target, opts)
+        deadline = await self.begin(target, opts, cfg)
         force = bool(opts.get("force"))
         # <option>s of a dropdown have no box to find them by: pick them by their
         # value attribute (else label), read through Playwright, not page script.
@@ -1172,7 +1177,7 @@ class Human:
         typed = False
         for k in keys:
             if deadline.expired():
-                await self.press_key("Escape")
+                await self.press_key("Escape", cfg)
                 raise TimeoutError(f"{api}: Timeout {deadline.timeout:.0f}ms exceeded.\n"
                                    f"Call log:\n  - choosing an option of {target.description}")
             if len(k) == 1:
@@ -1181,10 +1186,10 @@ class Human:
                 self._typeahead_until = time.monotonic() + 1.1
                 await sleep_ms(rand(60, 160))
             else:
-                await self.press_key(k)
+                await self.press_key(k, cfg)
                 await sleep_ms(rand(90, 200))
         await sleep_ms(rand(100, 250))
-        await self.press_key("Enter")
+        await self.press_key("Enter", cfg)
         if typed:
             self._typeahead_until = time.monotonic() + 1.1
         await sleep_ms(rand(80, 160))
@@ -1237,25 +1242,25 @@ class Human:
         await self.retry(api, label, deadline, attempt)
 
     async def drag(self, source: Target, dest: Target, opts: dict, api: str = "drag_and_drop") -> None:
-        sub = {"_deadline": self.deadline(source, opts), "force": opts.get("force"), "human_config": opts.get("human_config"),
+        deadline = await self.begin(source, opts, self.call_cfg(opts.get("human_config")))
+        sub = {"_deadline": deadline, "force": opts.get("force"), "human_config": opts.get("human_config"),
                "position": opts.get("source_position"), "trial": opts.get("trial")}
-        await self.idle(self.call_cfg(opts.get("human_config")))
         await self.hover(source, sub, api=api)
         if opts.get("trial"):
-            await self.hover(dest, {**sub, "position": opts.get("target_position"), "_nested": True}, api=api)
+            await self.hover(dest, {**sub, "position": opts.get("target_position")}, api=api)
             return
         await sleep_ms(rand(100, 200))
         await self.mouse.down(None, None)
         try:
             await sleep_ms(rand(80, 150))
-            await self.hover(dest, {**sub, "position": opts.get("target_position"), "force": True, "_nested": True},
+            await self.hover(dest, {**sub, "position": opts.get("target_position"), "force": True},
                              api=api)
             await sleep_ms(rand(80, 150))
         finally:
             await self.mouse.up(None, None)
 
     async def focus(self, target: Target, opts: dict, api: str = "focus", move: bool = False) -> None:
-        deadline = self.deadline(target, opts)
+        deadline = await self.begin(target, opts, self.call_cfg(opts.get("human_config")))
         # The pointer goes to the element first when it can be pointed at; focus
         # itself needs no visibility, as in Playwright (skip links, 0x0 inputs).
         if move:
@@ -1270,7 +1275,7 @@ class Human:
 
     async def scroll_into_view_if_needed(self, target: Target, opts: dict) -> None:
         cfg = self.call_cfg(opts.get("human_config"))
-        deadline = self.deadline(target, opts)
+        deadline = await self.begin(target, opts, cfg)
         await self.ensure_cursor(cfg)
 
         async def attempt() -> None:
@@ -1332,12 +1337,13 @@ class Human:
         finally:
             await typist.release_all()
 
-    async def press_key(self, key: str, cfg: Optional[HumanConfig] = None, delay: Optional[float] = None) -> None:
+    async def press_key(self, key: str, cfg: HumanConfig, delay: Optional[float] = None) -> None:
         """``keyboard.press`` with a human key-down time (Playwright's own
         press releases the key in the same instant)."""
-        await self.keyboard.press(key, delay=delay if delay is not None else key_hold(cfg or self.cfg))
+        await self.keyboard.press(key, delay=delay if delay is not None else key_hold(cfg))
 
-    async def keyboard_type(self, text: str, delay: Optional[float] = None) -> None:
+    async def keyboard_type(self, text: str, delay: Optional[float] = None,
+                            overrides: Optional[dict] = None) -> None:
         """``page.keyboard.type``: no target; mistypes only where safe."""
         frame = self.page.main_frame
         try:
@@ -1346,21 +1352,25 @@ class Human:
             info = None
         if info and info.get("tag") == "iframe":
             info = None  # focus is inside a child frame: value checks impossible
-        await self.type_text(text, self.cfg, frame, info if info and info.get("tag") else None, delay)
+        await self.type_text(text, self.call_cfg(overrides), frame, info if info and info.get("tag") else None, delay)
 
     # -- raw mouse API ------------------------------------------------------
 
-    async def mouse_move(self, x: float, y: float, steps: Optional[int] = None) -> None:
+    async def mouse_move(self, x: float, y: float, steps: Optional[int] = None,
+                         overrides: Optional[dict] = None) -> None:
+        cfg = self.call_cfg(overrides)
         if steps is not None:
-            await self.ensure_cursor()
+            await self.ensure_cursor(cfg)
             await self.mouse.move(x, y, steps)
             self.cursor.x, self.cursor.y = x, y
             return
-        await self.move_to(x, y, self.cfg)
+        await self.move_to(x, y, cfg)
         self.cursor.x, self.cursor.y = x, y
 
     async def mouse_click(self, x: float, y: float, delay: Optional[float] = None,
-                          button: Optional[str] = None, click_count: Optional[int] = None) -> None:
-        await self.move_to(x, y, self.cfg)
+                          button: Optional[str] = None, click_count: Optional[int] = None,
+                          overrides: Optional[dict] = None) -> None:
+        cfg = self.call_cfg(overrides)
+        await self.move_to(x, y, cfg)
         self.cursor.x, self.cursor.y = x, y
-        await self.press_mouse(self.cfg, False, button or "left", click_count or 1, delay)
+        await self.press_mouse(cfg, False, button or "left", click_count or 1, delay)
