@@ -287,7 +287,7 @@ async function runLocalChecks() {
         assert(fp.uad.platform === expectedChPlatform(), `platform=${fp.uad.platform}`);
         assert(fp.uad.mobile === false, "mobile should be false");
         assert(fp.uad.high && /^\d+\.\d+\.\d+\.\d+$/.test(fp.uad.high.uaFullVersion), `uaFullVersion=${fp.uad.high?.uaFullVersion}`);
-        assert(String(fp.uad.high.bitness) === (getPlatformKey() === "windows-x86" ? "32" : "64"), `bitness=${fp.uad.high.bitness}`);
+        assert(String(fp.uad.high.bitness) === "64", `bitness=${fp.uad.high.bitness}`);
         return fp.uad;
       });
 

@@ -2,12 +2,11 @@
 
 Stealth browser wrapper around **AdsPower SunBrowser** for **Playwright** (Python + JavaScript). Every package release pins the SunBrowser builds it was tested with: the manifest is compiled into the package (`javascript/src/manifest.json`, `python/micrybrowser/_manifest.py`), so bundlers and single-file executables carry it too, and the library downloads the binary from it at runtime. A newer SunBrowser therefore arrives only with a new package version.
 
-Supported platforms: Windows and Linux (macOS is not supported).
+Supported platforms: Windows x64 and Linux x64 (32-bit Windows and macOS are not supported).
 
 | Platform key | AdsPower system | Runner binary |
 |---|---|---|
 | `windows-x64` | `x64` | `SunBrowser.exe` |
-| `windows-x86` | `x86` | `SunBrowser.exe` |
 | `linux-x64` | `linux_x64` | `SunBrowser` |
 
 ## How it works
@@ -88,7 +87,7 @@ The Chromium sandbox is on for Windows and off on Linux (root, containers and re
 
 Proxy notes: HTTP(S) proxies use Playwright's proxy option; SOCKS5 proxies (including `socks5://user:pass@host:port`) are passed to SunBrowser as `--proxy-server=socks5://host:port` with `ProxyUser` / `ProxyPassword` in the extended parameters, because Chromium/Playwright cannot pass SOCKS5 credentials natively. SOCKS5 credentials therefore need the stealth arguments: with `stealthArgs: false` / `stealth_args=False` a SOCKS5 proxy with credentials is rejected. `geoip: true` also works through SOCKS5 (custom SOCKS5 HTTP lookup). Verified end-to-end with a SOCKS5 proxy: traffic exits via the proxy IP (South Africa), timezone `Africa/Johannesburg`, locale `en-ZA`, reCAPTCHA v3 `0.9`, Cloudflare Turnstile PASS.
 
-Environment overrides: `MICRYBROWSER_MANIFEST_PATH` / `MICRYBROWSER_MANIFEST_URL` (use another manifest instead of the bundled one; same as the `manifestPath` / `manifestUrl` options), `MICRYBROWSER_CACHE_DIR` (download directory instead of `.sunbrowser/` next to the program; same as the `cacheDir` option), `MICRYBROWSER_BINARY_PATH`, `MICRYBROWSER_VERSION` (kernel / release / chrome version; must match the manifest entry), `MICRYBROWSER_PLATFORM` (forces a manifest platform key; used by CI to test `windows-x86` on x64 runners).
+Environment overrides: `MICRYBROWSER_MANIFEST_PATH` / `MICRYBROWSER_MANIFEST_URL` (use another manifest instead of the bundled one; same as the `manifestPath` / `manifestUrl` options), `MICRYBROWSER_CACHE_DIR` (download directory instead of `.sunbrowser/` next to the program; same as the `cacheDir` option), `MICRYBROWSER_BINARY_PATH`, `MICRYBROWSER_VERSION` (kernel / release / chrome version; must match the manifest entry), `MICRYBROWSER_PLATFORM` (forces a manifest platform key).
 
 ## Python
 
@@ -173,12 +172,12 @@ Use `--quick` to run only local checks.
 
 - **`.github/workflows/release.yml`**: runs daily at 03:17 UTC, on every push to `main`, and on demand.
   1. Discovers the newest SunBrowser build per platform and compares it with the bundled manifest.
-  2. If a platform got a newer build, or the current package version is not yet on npm/PyPI, runs the unit tests and the full JS + Python detection suites on all 3 platforms.
+  2. If a platform got a newer build, or the current package version is not yet on npm/PyPI, runs the unit tests and the full JS + Python detection suites on both platforms.
   3. On success: writes the tested manifest (with the observed `chrome_version`) into both packages, bumps the patch version, commits to `main`, tags `vX.Y.Z`, and publishes to npm and PyPI through trusted publishing (OIDC) for `release.yml`; no registry tokens are stored in the repository.
   4. On failure: opens a `release-blocked` issue (or comments on the open one). Scheduled runs pause while it is open. Push a fix to `main` (or run the workflow manually); a run that passes publishes the release and closes the issue.
 
   To release code changes without a new SunBrowser, run `python scripts/release.py set-version X.Y.Z` and push.
-- **`.github/workflows/ci.yml`**: unit tests, manifest/version consistency check, and quick local detection smoke on all 3 platforms for pushes and PRs.
+- **`.github/workflows/ci.yml`**: unit tests, manifest/version consistency check, and quick local detection smoke on both platforms for pushes and PRs.
 
 ## Known limitations
 

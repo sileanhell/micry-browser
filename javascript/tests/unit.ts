@@ -83,7 +83,7 @@ test("persistent profile keeps fingerprint identity across launches", () => {
 test("bundled manifest pins a complete build for every platform", async () => {
   const manifest = await loadManifest();
   expect(manifest.schema).toBe(1);
-  for (const platform of ["windows-x64", "windows-x86", "linux-x64"] as const) {
+  for (const platform of ["windows-x64", "linux-x64"] as const) {
     const entry = selectEntry(manifest, platform);
     expect(entry.kernel).toMatch(/^\d+$/);
     expect(entry.url).toMatch(/\.zip$/);

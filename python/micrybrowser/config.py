@@ -67,9 +67,6 @@ def playwright_enabled_features() -> str:
 _PLATFORMS = {
     ("Windows", "amd64"): "windows-x64",
     ("Windows", "x86_64"): "windows-x64",
-    ("Windows", "x86"): "windows-x86",
-    ("Windows", "i386"): "windows-x86",
-    ("Windows", "i686"): "windows-x86",
     ("Linux", "x86_64"): "linux-x64",
     ("Linux", "amd64"): "linux-x64",
 }
@@ -82,9 +79,6 @@ def get_platform_key() -> str:
     system = platform.system()
     machine = platform.machine().lower()
     key = _PLATFORMS.get((system, machine))
-    if key is None and system == "Windows":
-        # 32-bit Python on 64-bit Windows reports AMD64 from platform.machine().
-        key = "windows-x64" if sys.maxsize > 2**32 else "windows-x86"
     if key is None:
         raise RuntimeError(
             f"Unsupported platform: {system} {machine}. "

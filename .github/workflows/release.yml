@@ -73,15 +73,12 @@ jobs:
         include:
           - platform: windows-x64
             runner: windows-latest
-          - platform: windows-x86
-            runner: windows-latest
           - platform: linux-x64
             runner: ubuntu-latest
     runs-on: ${{ matrix.runner }}
-    # Each leg sets only its own platform's output, so all three reach the commit job.
+    # Each leg sets only its own platform's output, so both reach the commit job.
     outputs:
       chrome_windows_x64: ${{ steps.detect.outputs.chrome_windows_x64 }}
-      chrome_windows_x86: ${{ steps.detect.outputs.chrome_windows_x86 }}
       chrome_linux_x64: ${{ steps.detect.outputs.chrome_linux_x64 }}
     env:
       # One SunBrowser download for both suites (the default is .sunbrowser next to each test script).
@@ -154,7 +151,6 @@ jobs:
       PUBLISH_PYPI: ${{ needs.plan.outputs.publish_pypi }}
       MANIFEST: ${{ needs.plan.outputs.manifest }}
       CHROME_WINDOWS_X64: ${{ needs.test.outputs.chrome_windows_x64 }}
-      CHROME_WINDOWS_X86: ${{ needs.test.outputs.chrome_windows_x86 }}
       CHROME_LINUX_X64: ${{ needs.test.outputs.chrome_linux_x64 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -168,7 +164,6 @@ jobs:
           python scripts/release.py apply \
             --manifest "$RUNNER_TEMP/test-manifest.json" \
             --chrome-version "windows-x64=$CHROME_WINDOWS_X64" \
-            --chrome-version "windows-x86=$CHROME_WINDOWS_X86" \
             --chrome-version "linux-x64=$CHROME_LINUX_X64" \
             --version "$VERSION"
       - name: Verify packages

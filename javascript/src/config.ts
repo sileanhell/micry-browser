@@ -61,11 +61,10 @@ export function playwrightEnabledFeatures(): string {
   return [...(process.env.PLAYWRIGHT_LEGACY_SCREENSHOT ? [] : ["CDPScreenshotNewSurface"]), "SkipListAccountsWithoutGaiaCookies"].join(",");
 }
 
-export type PlatformKey = "windows-x64" | "windows-x86" | "linux-x64";
+export type PlatformKey = "windows-x64" | "linux-x64";
 
 const PLATFORM_MAP: Record<string, PlatformKey> = {
   "win32-x64": "windows-x64",
-  "win32-ia32": "windows-x86",
   "linux-x64": "linux-x64",
 };
 

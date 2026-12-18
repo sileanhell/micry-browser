@@ -40,7 +40,7 @@ PY_VERSION = ROOT / "python" / "micrybrowser" / "_version.py"
 PY_MANIFEST = ROOT / "python" / "micrybrowser" / "_manifest.py"
 JS_WEBGL_PRESETS = ROOT / "javascript" / "src" / "webgl-presets.json"
 PY_WEBGL_PRESETS = ROOT / "python" / "micrybrowser" / "_webgl_presets.py"
-PLATFORMS = ("windows-x64", "windows-x86", "linux-x64")
+PLATFORMS = ("windows-x64", "linux-x64")
 PACKAGE_NAME = "micrybrowser"
 VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 JS_VERSION_RE = re.compile(r'^export const WRAPPER_VERSION = "([^"]+)";$', re.MULTILINE)

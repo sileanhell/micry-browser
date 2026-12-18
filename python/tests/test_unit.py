@@ -86,7 +86,7 @@ def test_persistent_profile_keeps_identity():
 def test_bundled_manifest_pins_every_platform():
     manifest = load_manifest()
     assert manifest["schema"] == 1
-    for platform_key in ("windows-x64", "windows-x86", "linux-x64"):
+    for platform_key in ("windows-x64", "linux-x64"):
         entry = select_entry(manifest, platform_key)
         assert entry["kernel"].isdigit()
         assert entry["url"].endswith(".zip")

@@ -20,17 +20,6 @@ MANIFEST = json.loads(
       "notes": "Added Chrome 158 kernel",
       "chrome_version": "158.0.8127.37"
     },
-    "windows-x86": {
-      "platform": "windows-x86",
-      "system": "x86",
-      "kernel": "158",
-      "release": "20261124",
-      "url": "https://version-v2.adspower.net/software/browsers/chrome/20261124/SunBrowser-32-158-20261124.zip",
-      "md5": "0ed5ccf15b890d18301069366fd038b7",
-      "size": "231.38MB",
-      "notes": "Added Chrome 158 kernel",
-      "chrome_version": "158.0.8127.37"
-    },
     "linux-x64": {
       "platform": "linux-x64",
       "system": "linux_x64",

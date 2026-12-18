@@ -102,17 +102,6 @@ function platformDefaults(platform: PlatformKey): {
       screens: [[1920, 1080], [1920, 1200], [1600, 900], [1536, 864], [1366, 768], [2560, 1440]],
     };
   }
-  if (platform === "windows-x86") {
-    return {
-      navigatorPlatform: "Win32",
-      chPlatform: "Windows",
-      chPlatformVersion: "10.0.0",
-      chArchitecture: "x86",
-      chBitness: "32",
-      uaOs: "Windows NT 10.0; Win64; x64",
-      screens: [[1920, 1080], [1600, 900], [1366, 768], [1536, 864]],
-    };
-  }
   return {
     navigatorPlatform: "Linux x86_64",
     chPlatform: "Linux",

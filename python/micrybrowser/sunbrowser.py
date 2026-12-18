@@ -75,16 +75,6 @@ def _platform_defaults(platform_key: str) -> dict[str, Any]:
             "ua_os": "Windows NT 10.0; Win64; x64",
             "screens": [(1920, 1080), (1920, 1200), (1600, 900), (1536, 864), (1366, 768), (2560, 1440)],
         }
-    if platform_key == "windows-x86":
-        return {
-            "navigator_platform": "Win32",
-            "ch_platform": "Windows",
-            "ch_platform_version": "10.0.0",
-            "ch_architecture": "x86",
-            "ch_bitness": "32",
-            "ua_os": "Windows NT 10.0; Win64; x64",
-            "screens": [(1920, 1080), (1600, 900), (1366, 768), (1536, 864)],
-        }
     return {
         "navigator_platform": "Linux x86_64",
         "ch_platform": "Linux",

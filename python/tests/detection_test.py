@@ -325,7 +325,7 @@ def run_local_checks() -> tuple[str | None, dict[str, Any]]:
                 assert_true(uad["platform"] == expected_ch_platform(), f"platform={uad['platform']}")
                 assert_true(uad["mobile"] is False, "mobile should be false")
                 assert_true(re.match(r"^\d+\.\d+\.\d+\.\d+$", uad["high"]["uaFullVersion"] or ""), f"uaFullVersion={uad['high'].get('uaFullVersion')}")
-                assert_true(str(uad["high"]["bitness"]) == ("32" if get_platform_key() == "windows-x86" else "64"), f"bitness={uad['high']['bitness']}")
+                assert_true(str(uad["high"]["bitness"]) == "64", f"bitness={uad['high']['bitness']}")
                 return uad
 
             run_check("local:client_hints", client_hints)

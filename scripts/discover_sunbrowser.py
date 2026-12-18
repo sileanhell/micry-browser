@@ -26,7 +26,6 @@ TIMEOUT = 30
 # manifest platform key -> AdsPower kernel list "system" value
 PLATFORMS = {
     "windows-x64": "x64",
-    "windows-x86": "x86",
     "linux-x64": "linux_x64",
 }
 
