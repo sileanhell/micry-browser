@@ -21,7 +21,7 @@ Supported platforms: Windows and Linux (macOS is not supported).
    - a normal Chrome User-Agent and matching `UserAgentMetadata` client hints;
    - `--disable-features=...` without `MediaRouter` (Playwright's defaults disable it, which Fingerprint's bot detection flags);
    - `Runtime.setMaxCallStackSizeToCapture(0)` after every `Runtime.enable` Playwright sends: Playwright's Runtime domain makes V8 record a 200-frame stack for every `Error`, a depth-dependent timing slope that `deviceandbrowserinfo.com` flags as `hasInconsistentTimingResolution` (JS: patched in-process; Python: a preload passed to the Playwright driver through `NODE_OPTIONS`);
-   - a page init script that hides `webdriver` from `in` while returning `false` for `navigator.webdriver` (passes both fpscanner `WEBDRIVER` and Cloudflare Turnstile);
+   - no page init scripts: `navigator` stays the native object (`navigator.webdriver === false`, `'webdriver' in navigator === true`, as in stock Chrome), because replacing it is itself detectable (Google flags it);
    - `DISABLE_CONSOLE_OUT=true` + `REFUSE_JS_DEBUGGER=true` (SunBrowser's CDP mask, enabled by default via `cdpMask`).
 
 SunBrowser-specific features exposed by the wrappers (not present in CloakBrowser):
@@ -34,12 +34,14 @@ SunBrowser-specific features exposed by the wrappers (not present in CloakBrowse
 
 `humanize` is ported from CloakBrowser's MIT-licensed behavioral engine (Bézier mouse, per-character typing, human scroll), with attribution in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
-## JavaScript / Node.js
+## JavaScript (Bun)
+
+The repository uses [Bun](https://bun.sh) for installs, builds and tests. The published package uses only `node:` APIs, so it also runs on Node.js >= 20.
 
 ```bash
 cd javascript
-npm install
-npm run build
+bun install
+bun run build
 ```
 
 ```js
@@ -150,18 +152,18 @@ Both packages carry the same manifest (`javascript/src/manifest.json`, `python/m
 Unit tests (no browser):
 
 ```bash
-cd javascript && npm run build && node --test tests/unit.test.mjs
+cd javascript && bun test ./tests/unit.ts
 cd python && python -m pytest -q
 ```
 
 Detection suites launch the real SunBrowser binary and check:
 
-- **Local**: UA (no `HeadlessChrome`), `navigator.webdriver` absent (`'webdriver' in navigator === false`), `window.chrome`, plugins/mimeTypes, languages, platform/hardware/memory, screen/window coherence, timezone, client hints, WebGL (no SwiftShader), canvas stability, audio stability, request headers, humanized click/fill (trusted mouse/key events), `press` on a button, `fill` across `history.replaceState` and with a tab character, canvas change with `userId`/`CanvasMark`.
-- **Sites**: `bot.incolumitas.com` (all checks OK, including fpscanner `WEBDRIVER`), `browserscan.net/bot-detection` (Normal), `bot.sannysoft.com` (no failed rows), `deviceandbrowserinfo.com/are_you_a_bot` (all signals false, `isBot: false`), `bot-detector.rebrowser.net` (popup blocking, IPC flooding protection, storage partitioning, viewport, worker consistency, native tampering and the other automation tests pass; `runtimeEnableLeak` is a known red: Playwright needs CDP `Runtime.enable`), FingerprintJS BotD (`bot: false`), CreepJS (0% headless, 0% stealth), and non-blocking diagnostics for `demo.fingerprint.com/web-scraping` (200) and `fingerprint-scan.com` (bot score < 50), kept soft to avoid third-party rate-limit flakiness.
+- **Local**: UA (no `HeadlessChrome`), native `navigator.webdriver === false` (`'webdriver' in navigator === true`, as in stock Chrome), `window.chrome`, plugins/mimeTypes, languages, platform/hardware/memory, screen/window coherence, timezone, client hints, WebGL (no SwiftShader), canvas stability, audio stability, request headers, humanized click/fill (trusted mouse/key events), `press` on a button, `fill` across `history.replaceState` and with a tab character, canvas change with `userId`/`CanvasMark`.
+- **Sites**: `browserscan.net/bot-detection` (Normal), `bot.sannysoft.com` (no failed rows), `deviceandbrowserinfo.com/are_you_a_bot` (all signals false, `isBot: false`), `bot-detector.rebrowser.net` (popup blocking, IPC flooding protection, storage partitioning, viewport, worker consistency, native tampering and the other automation tests pass; `runtimeEnableLeak` is a known red: Playwright needs CDP `Runtime.enable`), FingerprintJS BotD (`bot: false`), CreepJS (0% headless, 0% stealth), and non-blocking diagnostics for `demo.fingerprint.com/web-scraping` (200) and `fingerprint-scan.com` (bot score < 50), kept soft to avoid third-party rate-limit flakiness.
 - **Captchas**: reCAPTCHA v3 demo (score >= 0.7; observed 0.9) and Cloudflare Turnstile on `peak.fo/demo/cloudflare-turnstile` (managed checkbox solved with humanized mouse movement).
 
 ```bash
-cd javascript && node tests/detection.test.mjs --output result-js.json
+cd javascript && bun tests/detection.ts --output result-js.json
 cd python && python tests/detection_test.py --output result-py.json
 ```
 
@@ -181,5 +183,5 @@ Use `--quick` to run only local checks.
 ## Known limitations
 
 - WebRTC is disabled by default; pass `fingerprint.webrtc: { address, localAddress }` to spoof it instead.
-- Playwright defaults are overridden (MediaRouter enabled, timing quantized, `navigator.webdriver` hidden without disabling Blink's `AutomationControlled` feature) for the tested detectors; no stealth browser is guaranteed undetected everywhere, especially with poor proxy IP reputation.
+- Playwright defaults are overridden (MediaRouter enabled, timing quantized, `--enable-automation` dropped so `navigator.webdriver` is the native `false`) for the tested detectors; no stealth browser is guaranteed undetected everywhere, especially with poor proxy IP reputation.
 - SunBrowser is downloaded from AdsPower's official URLs and is not bundled in the packages.

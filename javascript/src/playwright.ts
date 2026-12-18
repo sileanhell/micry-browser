@@ -11,7 +11,6 @@ import type {
 } from "playwright-core";
 
 import { ignoreDefaultArgs } from "./config.js";
-import { PAGE_INIT_SCRIPT } from "./stealth.js";
 import { resolveBinary } from "./download.js";
 import { resolveGeoip } from "./geoip.js";
 import { isSocksProxy, normalizeProxy, proxyToPlaywright } from "./proxy.js";
@@ -49,11 +48,8 @@ export function buildContextOptions(options: LaunchContextOptions = {}): Browser
 // one patch covers both entry points.
 function applyDefaultNoViewport(browser: Browser): void {
   const origNewContext = browser.newContext.bind(browser);
-  browser.newContext = (async (opts?: Parameters<typeof origNewContext>[0]) => {
-    const context = await origNewContext(opts?.viewport === undefined ? { ...opts, viewport: null } : opts);
-    await context.addInitScript(PAGE_INIT_SCRIPT);
-    return context;
-  }) as typeof browser.newContext;
+  browser.newContext = ((opts?: Parameters<typeof origNewContext>[0]) =>
+    origNewContext(opts?.viewport === undefined ? { ...opts, viewport: null } : opts)) as typeof browser.newContext;
 }
 
 export interface LaunchPlan {
@@ -216,8 +212,6 @@ export async function launchPersistentContext(
     await plan.cleanup();
     throw err;
   }
-
-  await context.addInitScript(PAGE_INIT_SCRIPT);
 
   const origClose = context.close.bind(context);
   context.close = (async (closeOptions?: { reason?: string }) => {

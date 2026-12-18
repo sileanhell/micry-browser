@@ -311,7 +311,7 @@ def test_profiles_report_platform_gpu_unless_webgl_native(tmp_path: Path):
         finally:
             plan["cleanup"]()
 
-    # Same user_id -> same GPU in the JS package (tests/unit.test.mjs).
+    # Same user_id -> same GPU in the JS package (tests/unit.ts).
     assert webgl_preset_for("linux-x64", user_id)["renderer"] == "ANGLE (Intel, Mesa Intel(R) UHD Graphics 620 (KBL GT2), OpenGL 4.6)"
     assert webgl_preset_for("windows-x64", user_id)["renderer"] == "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0 ps_5_0, D3D11)"
 

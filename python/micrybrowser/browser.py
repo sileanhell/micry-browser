@@ -15,7 +15,6 @@ from .download import resolve_binary
 from .geoip import resolve_geoip_async, resolve_geoip_sync
 from .proxy import is_socks_proxy, normalize_proxy
 from .sunbrowser import create_sunbrowser_plan
-from .stealth import PAGE_INIT_SCRIPT
 from .human.config import HumanPreset, resolve_config
 from .human.patch import (
     patch_browser,
@@ -265,11 +264,10 @@ def _close_then(target: Any, plan: dict[str, Any], shared: dict[str, Any]) -> No
 
 
 def _patch_new_context(browser: Any) -> None:
-    """Default contexts to no viewport and add the page init script.
+    """Default contexts to no viewport.
 
     Patched on the implementation object shared by the sync and async APIs:
-    ``Browser.new_page`` creates its context through it too, so the script is in
-    place before the page's first document.
+    ``Browser.new_page`` creates its context through it too.
     """
     impl = browser._impl_obj
     orig_new_context = impl.new_context
@@ -278,9 +276,7 @@ def _patch_new_context(browser: Any) -> None:
         # Playwright treats viewport=None as "not set".
         if kwargs.get("viewport") is None and kwargs.get("no_viewport") is None:
             kwargs["no_viewport"] = True
-        context = await orig_new_context(**kwargs)
-        await context.add_init_script(script=PAGE_INIT_SCRIPT, path=None)
-        return context
+        return await orig_new_context(**kwargs)
 
     impl.new_context = new_context
 
@@ -463,7 +459,6 @@ def launch_persistent_context(user_data_dir: str, **kwargs: Any) -> Any:
         release_sync_playwright(shared)
         raise
 
-    context.add_init_script(PAGE_INIT_SCRIPT)
     _close_then(context, plan, shared)
     if options["humanize"]:
         patch_context(context, resolve_config(options["human_preset"], options["human_config"]))
@@ -497,7 +492,6 @@ async def launch_persistent_context_async(user_data_dir: str, **kwargs: Any) -> 
             plan["cleanup"]()
             await pw.stop()
 
-    await context.add_init_script(PAGE_INIT_SCRIPT)
     context.close = _close
     if options["humanize"]:
         patch_context_async(context, resolve_config(options["human_preset"], options["human_config"]))

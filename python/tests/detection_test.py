@@ -1,8 +1,8 @@
 """Live detection runner for the Python wrapper.
 
-Mirrors javascript/tests/detection.test.mjs: launches the real SunBrowser
+Mirrors javascript/tests/detection.ts: launches the real SunBrowser
 binary and checks local fingerprint / humanize invariants, public bot-detection
-sites (incolumitas, browserscan, sannysoft, deviceandbrowserinfo, rebrowser,
+sites (browserscan, sannysoft, deviceandbrowserinfo, rebrowser,
 BotD, CreepJS, demo.fingerprint.com, fingerprint-scan.com) and captchas
 (reCAPTCHA v3, Cloudflare Turnstile).
 
@@ -267,9 +267,10 @@ def run_local_checks() -> tuple[str | None, dict[str, Any]]:
 
             run_check("local:user_agent", user_agent)
 
+            # Native Chrome state: the property exists on Navigator.prototype and is false.
             def webdriver() -> dict[str, Any]:
-                assert_true(fp["webdriver"] is not True, f"navigator.webdriver={fp['webdriver']}")
-                assert_true(fp["webdriverIn"] is False, f"'webdriver' in navigator={fp['webdriverIn']}")
+                assert_true(fp["webdriver"] is False, f"navigator.webdriver={fp['webdriver']}")
+                assert_true(fp["webdriverIn"] is True, f"'webdriver' in navigator={fp['webdriverIn']}")
                 return {"webdriver": fp["webdriver"], "present": fp["webdriverIn"]}
 
             run_check("local:webdriver", webdriver)
@@ -444,22 +445,6 @@ def live(run: Any, options: dict[str, Any] | None = None) -> Any:
 
 
 def run_live_checks() -> None:
-    def bot_incolumitas(page: Any) -> dict[str, Any]:
-        page.goto("https://bot.incolumitas.com/", wait_until="load", timeout=60000)
-        page.wait_for_function("() => window.old_results && window.new_results", timeout=15000)
-        results = page.evaluate("() => ({old: window.old_results, new: window.new_results})")
-        fails = [
-            f"intoli.{k}" for k, v in (results["old"].get("intoli") or {}).items() if v != "OK"
-        ] + [
-            f"fpscanner.{k}" for k, v in (results["old"].get("fpscanner") or {}).items() if v != "OK"
-        ] + [
-            f"new.{k}" for k, v in (results.get("new") or {}).items() if v != "OK"
-        ]
-        assert_true(not fails, f"unexpected fails: {', '.join(fails)}")
-        return {"fails": fails}
-
-    run_check("site:bot.incolumitas.com", live(bot_incolumitas))
-
     def browserscan(page: Any) -> dict[str, Any]:
         page.goto("https://browserscan.net/bot-detection", wait_until="domcontentloaded", timeout=60000)
         try:

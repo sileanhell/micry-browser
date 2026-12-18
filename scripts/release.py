@@ -10,12 +10,12 @@ python/micrybrowser/_version.py).
 Subcommands:
     check
         Fail unless both packages carry the same manifest, WebGL presets and version.
-    plan --candidate candidate.json --output test-manifest.json
-        Merge newer discovered builds into the packaged manifest, write the
-        manifest to test, and decide what to publish (GitHub step outputs).
-    apply --manifest test-manifest.json --results-dir results --version X.Y.Z
-        Write the tested manifest (Chrome versions taken from the detection
-        results) into both packages and set the new version.
+    plan --candidate candidate.json
+        Merge newer discovered builds into the packaged manifest and emit the
+        manifest to test plus what to publish (GitHub step outputs).
+    apply --manifest test-manifest.json --chrome-version PLATFORM=VERSION... --version X.Y.Z
+        Write the tested manifest (Chrome versions observed by the detection
+        suites) into both packages and set the new version.
     set-version X.Y.Z
         Set the version of both packages (manual release of code changes).
 """
@@ -167,7 +167,7 @@ def emit(outputs: dict[str, object]) -> None:
             f.write(f"{key}={str(value).lower() if isinstance(value, bool) else value}\n")
 
 
-def plan(candidate_path: Path, output_path: Path) -> None:
+def plan(candidate_path: Path) -> None:
     version = check()
     current = load_json(JS_MANIFEST)
     candidate = load_json(candidate_path).get("platforms", {})
@@ -183,7 +183,8 @@ def plan(candidate_path: Path, output_path: Path) -> None:
             changed.append(key)
         else:
             platforms[key] = entry
-    write_json(output_path, {**current, "platforms": platforms})
+    # One line: GitHub step outputs are `key=value` lines.
+    manifest = json.dumps({**current, "platforms": platforms}, ensure_ascii=False, separators=(",", ":"))
 
     on_npm = registry_has(f"https://registry.npmjs.org/{PACKAGE_NAME}/{version}")
     on_pypi = registry_has(f"https://pypi.org/pypi/{PACKAGE_NAME}/{version}/json")
@@ -201,22 +202,18 @@ def plan(candidate_path: Path, output_path: Path) -> None:
             "version": next_version,
             "publish_npm": publish_npm,
             "publish_pypi": publish_pypi,
+            "manifest": manifest,
         }
     )
 
 
-def apply(manifest_path: Path, results_dir: Path, version: str) -> None:
+def apply(manifest_path: Path, chrome_versions: dict[str, str], version: str) -> None:
     manifest = load_json(manifest_path)
     failures: list[str] = []
     for key in PLATFORMS:
-        result_path = results_dir / f"{key}.json"
-        result = load_json(result_path) if result_path.exists() else {}
-        if not result.get("ok"):
-            failures.append(f"{key}: detection suites did not pass")
-            continue
         entry = manifest["platforms"][key]
-        if result.get("chrome_version"):
-            entry["chrome_version"] = result["chrome_version"]
+        if chrome_versions.get(key):
+            entry["chrome_version"] = chrome_versions[key]
         if not str(entry.get("chrome_version", "")).startswith(f"{entry['kernel']}."):
             failures.append(
                 f"{key}: chrome_version {entry.get('chrome_version')!r} does not match kernel {entry['kernel']}"
@@ -235,10 +232,12 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("check")
     plan_parser = commands.add_parser("plan")
     plan_parser.add_argument("--candidate", required=True, type=Path)
-    plan_parser.add_argument("--output", required=True, type=Path)
     apply_parser = commands.add_parser("apply")
     apply_parser.add_argument("--manifest", required=True, type=Path)
-    apply_parser.add_argument("--results-dir", required=True, type=Path)
+    apply_parser.add_argument(
+        "--chrome-version", action="append", default=[], metavar="PLATFORM=VERSION",
+        help="Chrome version a platform's detection suites observed (empty VERSION keeps the manifest's)",
+    )
     apply_parser.add_argument("--version", required=True)
     version_parser = commands.add_parser("set-version")
     version_parser.add_argument("version")
@@ -247,9 +246,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "check":
         print(check())
     elif args.command == "plan":
-        plan(args.candidate, args.output)
+        plan(args.candidate)
     elif args.command == "apply":
-        apply(args.manifest, args.results_dir, args.version)
+        chrome_versions = dict(item.split("=", 1) for item in args.chrome_version)
+        apply(args.manifest, chrome_versions, args.version)
     else:
         set_version(args.version)
         print(check())

@@ -1,6 +1,6 @@
 {
   "name": "micrybrowser",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Stealth browser wrapper around AdsPower SunBrowser for Playwright; each release pins a tested SunBrowser build.",
   "type": "module",
   "main": "./dist/index.js",
@@ -21,21 +21,23 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "prepare": "npm run build",
-    "test:unit": "node --test tests/unit.test.mjs",
-    "test:detection": "node tests/detection.test.mjs",
-    "test": "npm run build && npm run test:unit && npm run test:detection"
+    "prepare": "bun run build",
+    "test:unit": "bun test ./tests/unit.ts",
+    "test:detection": "bun tests/detection.ts",
+    "test": "bun run build && bun run test:unit && bun run test:detection"
   },
   "dependencies": {
     "playwright-core": ">=1.60.0"
   },
   "devDependencies": {
+    "@types/bun": "^1.3.0",
     "@types/node": "^22.0.0",
     "typescript": "^5.7.0"
   },
   "engines": {
     "node": ">=20"
   },
+  "packageManager": "bun@1.4.5",
   "license": "MIT",
   "repository": {
     "type": "git",

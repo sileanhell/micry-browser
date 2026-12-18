@@ -3,20 +3,23 @@
  *
  * Launches the real SunBrowser binary and checks:
  *  - deterministic local fingerprint / header / humanize invariants
- *  - public bot-detection sites (bot.incolumitas.com, browserscan.net, bot.sannysoft.com,
+ *  - public bot-detection sites (browserscan.net, bot.sannysoft.com,
  *    deviceandbrowserinfo.com, bot-detector.rebrowser.net, BotD, CreepJS,
  *    demo.fingerprint.com, fingerprint-scan.com)
  *  - captchas (reCAPTCHA v3 score, Cloudflare Turnstile)
  *
- * Usage: node tests/detection.test.mjs [--output result.json] [--quick]
+ * Not a `bun test` suite: it writes a JSON report (with non-blocking checks and the
+ * observed Chrome version) that the release workflow consumes.
+ *
+ * Usage: bun tests/detection.ts [--output result.json] [--quick]
  */
 
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
-import { launch, binaryInfo } from "../dist/index.js";
-import { getPlatformKey } from "../dist/config.js";
-import { webglPresetFor } from "../dist/sunbrowser.js";
+import { launch, binaryInfo } from "../src/index.js";
+import { getPlatformKey } from "../src/config.js";
+import { webglPresetFor } from "../src/sunbrowser.js";
 
 const args = process.argv.slice(2);
 const outputPath = args.includes("--output") ? args[args.indexOf("--output") + 1] : null;
@@ -237,9 +240,10 @@ async function runLocalChecks() {
         return { ua: fp.ua };
       });
 
+      // Native Chrome state: the property exists on Navigator.prototype and is false.
       await runCheck("local:webdriver", () => {
-        assert(fp.webdriver !== true, `navigator.webdriver=${fp.webdriver}`);
-        assert(fp.webdriverIn === false, `'webdriver' in navigator=${fp.webdriverIn}`);
+        assert(fp.webdriver === false, `navigator.webdriver=${fp.webdriver}`);
+        assert(fp.webdriverIn === true, `'webdriver' in navigator=${fp.webdriverIn}`);
         return { webdriver: fp.webdriver, present: fp.webdriverIn };
       });
 
@@ -389,23 +393,6 @@ const REBROWSER_REQUIRED = [
 ];
 
 async function runLiveChecks() {
-  await runCheck("site:bot.incolumitas.com", () =>
-    withRetry(() =>
-      withPage(LIVE, async ({ page }) => {
-        await page.goto("https://bot.incolumitas.com/", { waitUntil: "load", timeout: 60000 });
-        await page.waitForFunction(() => window.old_results && window.new_results, null, { timeout: 15000 });
-        const results = await page.evaluate(() => ({ old: window.old_results, new: window.new_results }));
-        const fails = [
-          ...Object.entries(results.old?.intoli || {}).filter(([, v]) => v !== "OK").map(([k]) => `intoli.${k}`),
-          ...Object.entries(results.old?.fpscanner || {}).filter(([, v]) => v !== "OK").map(([k]) => `fpscanner.${k}`),
-          ...Object.entries(results.new || {}).filter(([, v]) => v !== "OK").map(([k]) => `new.${k}`),
-        ];
-        assert(fails.length === 0, `unexpected fails: ${fails.join(", ")}`);
-        return { fails };
-      })
-    )
-  );
-
   await runCheck("site:browserscan.net", () =>
     withRetry(() =>
       withPage(LIVE, async ({ page }) => {

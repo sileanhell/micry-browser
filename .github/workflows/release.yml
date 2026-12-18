@@ -38,6 +38,7 @@ jobs:
       version: ${{ steps.plan.outputs.version }}
       publish_npm: ${{ steps.plan.outputs.publish_npm }}
       publish_pypi: ${{ steps.plan.outputs.publish_pypi }}
+      manifest: ${{ steps.plan.outputs.manifest }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Pause scheduled runs while a release is blocked
@@ -61,13 +62,7 @@ jobs:
       - name: Plan release
         id: plan
         if: steps.blocked.outputs.blocked != 'true'
-        run: python scripts/release.py plan --candidate candidate.json --output test-manifest.json
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: steps.plan.outputs.release == 'true'
-        with:
-          name: test-manifest
-          path: test-manifest.json
-          if-no-files-found: error
+        run: python scripts/release.py plan --candidate candidate.json
 
   test:
     needs: plan
@@ -83,18 +78,24 @@ jobs:
           - platform: linux-x64
             runner: ubuntu-latest
     runs-on: ${{ matrix.runner }}
+    # Each leg sets only its own platform's output, so all three reach the commit job.
+    outputs:
+      chrome_windows_x64: ${{ steps.detect.outputs.chrome_windows_x64 }}
+      chrome_windows_x86: ${{ steps.detect.outputs.chrome_windows_x86 }}
+      chrome_linux_x64: ${{ steps.detect.outputs.chrome_linux_x64 }}
     env:
       # One SunBrowser download for both suites (the default is .sunbrowser next to each test script).
       MICRYBROWSER_CACHE_DIR: ${{ github.workspace }}/.sunbrowser
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - name: Write manifest to test
+        shell: bash
+        env:
+          MANIFEST: ${{ needs.plan.outputs.manifest }}
+        run: printf '%s\n' "$MANIFEST" > test-manifest.json
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          name: test-manifest
-          path: .
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: "22"
+          bun-version-file: javascript/package.json
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
@@ -107,7 +108,7 @@ jobs:
       - name: Install wrappers
         shell: bash
         run: |
-          (cd javascript && npm ci --no-audit --no-fund && npm run build)
+          (cd javascript && bun install --frozen-lockfile && bun run build)
           python -m pip install -e ./python pytest
       - name: Install Linux browser dependencies
         if: runner.os == 'Linux'
@@ -117,9 +118,10 @@ jobs:
         env:
           MICRYBROWSER_PLATFORM: ${{ matrix.platform }}
         run: |
-          (cd javascript && node --test tests/unit.test.mjs)
+          (cd javascript && bun run test:unit)
           (cd python && python -m pytest -q)
       - name: Detection suites (JS + Python)
+        id: detect
         shell: bash
         env:
           MICRYBROWSER_PLATFORM: ${{ matrix.platform }}
@@ -127,19 +129,15 @@ jobs:
         run: |
           mkdir -p results
           js=0; py=0; combined=0
-          (cd javascript && node tests/detection.test.mjs --output "$GITHUB_WORKSPACE/results/js.json") || js=$?
+          (cd javascript && bun tests/detection.ts --output "$GITHUB_WORKSPACE/results/js.json") || js=$?
           (cd python && python tests/detection_test.py --output "$GITHUB_WORKSPACE/results/py.json") || py=$?
           python scripts/combine_results.py --platform "$MICRYBROWSER_PLATFORM" \
             --js results/js.json --py results/py.json \
             --output "results/$MICRYBROWSER_PLATFORM.json" || combined=$?
           echo "exit codes: js=$js python=$py combined=$combined"
           [ "$js$py$combined" = "000" ]
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: always()
-        with:
-          name: result-${{ matrix.platform }}
-          path: results/${{ matrix.platform }}.json
-          if-no-files-found: warn
+          chrome=$(python -c "import json, sys; print(json.load(open(sys.argv[1]))['chrome_version'] or '')" "results/$MICRYBROWSER_PLATFORM.json")
+          echo "chrome_${MICRYBROWSER_PLATFORM//-/_}=$chrome" >> "$GITHUB_OUTPUT"
 
   commit:
     needs: [plan, test]
@@ -154,26 +152,24 @@ jobs:
       CHANGED: ${{ needs.plan.outputs.changed }}
       PUBLISH_NPM: ${{ needs.plan.outputs.publish_npm }}
       PUBLISH_PYPI: ${{ needs.plan.outputs.publish_pypi }}
+      MANIFEST: ${{ needs.plan.outputs.manifest }}
+      CHROME_WINDOWS_X64: ${{ needs.test.outputs.chrome_windows_x64 }}
+      CHROME_WINDOWS_X86: ${{ needs.test.outputs.chrome_windows_x86 }}
+      CHROME_LINUX_X64: ${{ needs.test.outputs.chrome_linux_x64 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: test-manifest
-          path: ${{ runner.temp }}/release
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          pattern: result-*
-          path: ${{ runner.temp }}/release/results
-          merge-multiple: true
       - name: Write tested manifest and new version
         if: env.CHANGED != ''
         run: |
+          printf '%s\n' "$MANIFEST" > "$RUNNER_TEMP/test-manifest.json"
           python scripts/release.py apply \
-            --manifest "$RUNNER_TEMP/release/test-manifest.json" \
-            --results-dir "$RUNNER_TEMP/release/results" \
+            --manifest "$RUNNER_TEMP/test-manifest.json" \
+            --chrome-version "windows-x64=$CHROME_WINDOWS_X64" \
+            --chrome-version "windows-x86=$CHROME_WINDOWS_X86" \
+            --chrome-version "linux-x64=$CHROME_LINUX_X64" \
             --version "$VERSION"
       - name: Verify packages
         run: test "$(python scripts/release.py check)" = "$VERSION"
@@ -223,6 +219,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.commit.outputs.tag }}
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: javascript/package.json
+      # npm CLI only for the upload: `bun publish` has no npm trusted publishing (OIDC) yet (oven-sh/bun#22423).
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "24"
@@ -231,7 +231,7 @@ jobs:
         working-directory: javascript
         run: |
           npm install -g npm@11.21.3 # trusted publishing needs npm >= 11.5.1
-          npm ci --no-audit --no-fund
+          bun install --frozen-lockfile
           npm publish --access public
 
   pypi:
