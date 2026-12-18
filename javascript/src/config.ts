@@ -17,17 +17,25 @@ export const MANIFEST_TIMEOUT_MS = 15000;
 /** Abort a download that receives no data for this long (the total time is unbounded). */
 export const DOWNLOAD_IDLE_TIMEOUT_MS = 60_000;
 
+// Playwright switches that page scripts can observe (bot-detector.rebrowser.net):
+// --disable-popup-blocking lets a script open popups without a user gesture, and
+// --disable-ipc-flooding-protection lets more than 200 history.replaceState() calls
+// per 10 s through. Playwright's own evaluate() runs with a user gesture, so popups
+// it opens are not blocked.
+const DETECTABLE_DEFAULT_ARGS = ["--enable-automation", "--disable-popup-blocking", "--disable-ipc-flooding-protection"];
+
 // Without a usable GPU (servers, VMs) Playwright's --enable-unsafe-swiftshader is the
 // only way to get WebGL on Linux. Windows renders on WARP (Direct3D 11) instead,
 // which matches the D3D11 GPUs the WebGL preset reports, so the switch (SwiftShader
 // takes precedence over WARP) is dropped there.
 export function ignoreDefaultArgs(platform: PlatformKey): string[] {
-  return platform.startsWith("windows") ? ["--enable-automation", "--enable-unsafe-swiftshader"] : ["--enable-automation"];
+  return platform.startsWith("windows") ? [...DETECTABLE_DEFAULT_ARGS, "--enable-unsafe-swiftshader"] : [...DETECTABLE_DEFAULT_ARGS];
 }
 
-// Playwright disables MediaRouter via --disable-features, and Fingerprint's bot
-// detection treats a disabled MediaRouter as a bot signal. Override Playwright's
-// feature list with the same set minus MediaRouter so the browser looks normal.
+// Overrides Playwright's --disable-features list with the same set minus
+// MediaRouter (Fingerprint's bot detection treats a disabled MediaRouter as a bot
+// signal) and ThirdPartyStoragePartitioning (with partitioning off, a cross-site
+// iframe can read first-party storage, which a page can test for).
 export const SUNBROWSER_DISABLED_FEATURES = [
   "AvoidUnnecessaryBeforeUnloadCheckSync",
   "DestroyProfileOnBrowserClose",
@@ -36,7 +44,6 @@ export const SUNBROWSER_DISABLED_FEATURES = [
   "LensOverlay",
   "PaintHolding",
   "SuppressFullscreenFromUnfocusedView",
-  "ThirdPartyStoragePartitioning",
   "AvoidCorsURLLoaderRestartOnRedirect",
   "TcpPortRandomizationWin",
   "OptimizationHints",

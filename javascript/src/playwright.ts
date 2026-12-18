@@ -86,11 +86,18 @@ async function buildLaunchPlan(
   });
   const chromeVersion =
     resolved.entry?.chrome_version ??
-    (resolved.entry?.kernel ? `${resolved.entry.kernel}.0.0.0.0` : "158.0.0.0");
+    (resolved.entry?.kernel ? `${resolved.entry.kernel}.0.0.0` : "158.0.0.0");
 
   const normalizedProxy = normalizeProxy(resolvedOptions.proxy);
+  const {
+    env: userEnv,
+    args: userArgs,
+    ignoreDefaultArgs: userIgnore,
+    ...restLaunchOptions
+  } = resolvedOptions.launchOptions ?? {};
   const plan = await createSunBrowserPlan({
-    options: resolvedOptions,
+    // launchOptions.args are merged like options.args instead of replacing ours.
+    options: Array.isArray(userArgs) ? { ...resolvedOptions, args: [...(resolvedOptions.args ?? []), ...userArgs] } : resolvedOptions,
     platform: resolved.platform,
     chromeVersion,
     headless: resolvedOptions.headless ?? true,
@@ -99,7 +106,6 @@ async function buildLaunchPlan(
 
   // SOCKS proxies are passed to SunBrowser by the plan (see createSunBrowserPlan).
   const pwProxy = isSocksProxy(normalizedProxy) ? undefined : proxyToPlaywright(normalizedProxy);
-  const { env: userEnv, ...restLaunchOptions } = resolvedOptions.launchOptions ?? {};
   const env = {
     ...plan.env,
     ...(userEnv as Record<string, string | undefined> | undefined),
@@ -109,7 +115,9 @@ async function buildLaunchPlan(
     executablePath: resolved.binaryPath,
     headless: resolvedOptions.headless ?? true,
     args: plan.args,
-    ignoreDefaultArgs: ignoreDefaultArgs(resolved.platform),
+    // Merged: replacing ours would bring back --enable-automation.
+    ignoreDefaultArgs:
+      userIgnore === true ? true : [...ignoreDefaultArgs(resolved.platform), ...(Array.isArray(userIgnore) ? userIgnore : [])],
     // Playwright disables the Chromium sandbox by default. Keep it on where it works
     // out of the box; Linux leaves it off (root, containers, and AppArmor-restricted
     // user namespaces make it fail). Override with launchOptions.chromiumSandbox.

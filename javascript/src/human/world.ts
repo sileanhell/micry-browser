@@ -96,7 +96,8 @@ const STALE_MARKERS = [
 ];
 const isStale = (e: unknown) => STALE_MARKERS.some((s) => String((e as any)?.message ?? e).includes(s));
 
-interface FrameRec { session: CDPSession; cdpId: string; ctx: number | null; }
+/** `verify`: the frame navigated since the world was made; check it before use. */
+interface FrameRec { session: CDPSession; cdpId: string; ctx: number | null; verify?: boolean; }
 
 export function intersect(a: Rect, b: Rect): Rect {
   const x0 = Math.max(a.x, b.x), y0 = Math.max(a.y, b.y);
@@ -154,7 +155,7 @@ export class Worlds {
   constructor(page: Page) {
     this.page = page;
     try {
-      page.on('framenavigated', (f) => this.invalidate(f));
+      page.on('framenavigated', (f) => this.navigated(f));
       page.on('framedetached', (f) => this.invalidate(f));
     } catch { /* emitter missing in mocks */ }
   }
@@ -176,6 +177,26 @@ export class Worlds {
   invalidate(frame?: Frame): void {
     if (!frame) { this.frames.clear(); return; }
     for (const f of [...this.frames.keys()]) if (f === frame || isDescendant(f, frame)) this.frames.delete(f);
+  }
+
+  /**
+   * Same-document navigations (history.pushState / replaceState, hash changes)
+   * also fire `framenavigated` but keep the document and its worlds: element ids
+   * resolved earlier in a running action stay valid. The world is checked
+   * before its next use and recreated only when it is gone.
+   */
+  private navigated(frame: Frame): void {
+    for (const [f, rec] of this.frames) if (f === frame || isDescendant(f, frame)) rec.verify = true;
+  }
+
+  private async alive(rec: FrameRec): Promise<boolean> {
+    try {
+      const res: any = await rec.session.send('Runtime.evaluate', { expression: '1', contextId: rec.ctx! });
+      return !res.exceptionDetails;
+    } catch (e) {
+      if (e instanceof PageStalled) throw e;
+      return false;
+    }
   }
 
   private async locate(frame: Frame): Promise<FrameRec> {
@@ -229,7 +250,14 @@ export class Worlds {
   // -- world lifecycle ----------------------------------------------------
 
   async ready(frame: Frame): Promise<FrameRec> {
-    const rec = await this.locate(frame);
+    let rec = await this.locate(frame);
+    if (rec.verify) {
+      rec.verify = false;
+      if (rec.ctx === null || !(await this.alive(rec))) {
+        if (this.frames.get(frame) === rec) this.frames.delete(frame);
+        rec = await this.locate(frame);
+      }
+    }
     if (rec.ctx !== null) return rec;
     const run = this.lock.then(async () => {
       if (rec.ctx !== null) return;

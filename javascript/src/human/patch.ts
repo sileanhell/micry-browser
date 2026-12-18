@@ -99,8 +99,18 @@ function frameOf(kind: Kind, self: any): Frame {
   return kind === 'Page' ? self.mainFrame() : self;
 }
 
+/** As in Playwright: the call's `strict` option, else the context's `strictSelectors`. */
+function strictOf(frame: Frame, o: Opts): boolean {
+  // The client context keeps its creation options in the private `_options`.
+  const context = frame.page().context() as unknown as { _options?: { strictSelectors?: boolean } };
+  return !!(o.strict ?? context._options?.strictSelectors);
+}
+
 function target(kind: Kind, self: any, args: any[], o: Opts): { t: Target; rest: any[] } {
-  if (kind === 'Page' || kind === 'Frame') return { t: new Target(frameOf(kind, self), args[0], !!o.strict), rest: args.slice(1) };
+  if (kind === 'Page' || kind === 'Frame') {
+    const frame = frameOf(kind, self);
+    return { t: new Target(frame, args[0], strictOf(frame, o)), rest: args.slice(1) };
+  }
   if (kind === 'Locator') return { t: new Target(self._frame, self._selector, true), rest: args };
   return { t: new Target(self._frame, null, false, self), rest: args };
 }
@@ -174,7 +184,8 @@ function handlers(kind: Kind): Record<string, Handler> {
     table.dragAndDrop = async (h, self, args) => {
       const o = opts(h, args[2]);
       const frame = frameOf(kind, self);
-      await h.drag(new Target(frame, args[0], !!o.strict), new Target(frame, args[1], !!o.strict), o, `${api}.dragAndDrop`);
+      const strict = strictOf(frame, o);
+      await h.drag(new Target(frame, args[0], strict), new Target(frame, args[1], strict), o, `${api}.dragAndDrop`);
     };
   }
   if (kind === 'Locator') {

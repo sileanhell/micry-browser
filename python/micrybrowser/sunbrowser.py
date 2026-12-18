@@ -372,6 +372,8 @@ def create_sunbrowser_plan(
     # directly (credentials travel as ProxyUser/ProxyPassword below).
     proxy_args: list[str] = []
     if normalized_proxy and is_socks_proxy(normalized_proxy):
+        if not stealth_args and (normalized_proxy.get("username") or normalized_proxy.get("password")):
+            raise ValueError("SOCKS proxy credentials need stealth_args: SunBrowser receives them with its fingerprint")
         proxy_args.append(f"--proxy-server={normalized_proxy['server']}")
         if normalized_proxy.get("bypass"):
             proxy_args.append(f"--proxy-bypass-list={normalized_proxy['bypass']}")

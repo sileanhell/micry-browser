@@ -143,9 +143,17 @@ def _select_options(a: Dict[str, Any]) -> Tuple[List[dict], List[Any]]:
 # targets
 # ---------------------------------------------------------------------------
 
+def _strict(frame: Any, a: Dict[str, Any]) -> bool:
+    """As in Playwright: the call's ``strict`` option, else the context's ``strictSelectors``."""
+    strict = a.get("strict")
+    if strict is None:
+        strict = frame.page.context._options.get("strictSelectors")
+    return bool(strict)
+
+
 def _selector_target(kind: str, impl: Any, a: Dict[str, Any], key: str = "selector") -> Target:
     frame = impl.main_frame if kind == "Page" else impl
-    return Target(frame, a.pop(key), strict=bool(a.get("strict")))
+    return Target(frame, a.pop(key), strict=_strict(frame, a))
 
 
 def _locator_target(impl: Any) -> Target:
@@ -248,7 +256,7 @@ def _handlers(kind: str) -> Dict[str, Handler]:
 
     async def drag_and_drop(h: Human, impl: Any, a: dict) -> None:
         frame = impl.main_frame if kind == "Page" else impl
-        strict = bool(a.get("strict"))
+        strict = _strict(frame, a)
         src = Target(frame, a.pop("source"), strict=strict)
         dst = Target(frame, a.pop("target"), strict=strict)
         await h.drag(src, dst, a, api=f"{api}.drag_and_drop")

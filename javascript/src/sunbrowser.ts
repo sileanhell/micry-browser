@@ -387,12 +387,15 @@ export async function createSunBrowserPlan(input: PlanInput): Promise<SunBrowser
 
   const fp = resolveFingerprint(options, platform, chromeVersion, userDataDir);
   const proxy = normalizeProxy(options.proxy);
+  const socks = !!proxy && isSocksProxy(proxy);
+  if (socks && !stealth && (proxy.username || proxy.password)) {
+    throw new Error("SOCKS proxy credentials need stealthArgs: SunBrowser receives them with its fingerprint");
+  }
   // Playwright cannot carry SOCKS credentials, so SOCKS proxies go to SunBrowser
   // directly (credentials travel as ProxyUser/ProxyPassword below).
-  const proxyArgs =
-    proxy && isSocksProxy(proxy)
-      ? [`--proxy-server=${proxy.server}`, ...(proxy.bypass ? [`--proxy-bypass-list=${proxy.bypass}`] : [])]
-      : [];
+  const proxyArgs = socks
+    ? [`--proxy-server=${proxy.server}`, ...(proxy.bypass ? [`--proxy-bypass-list=${proxy.bypass}`] : [])]
+    : [];
 
   const baseArgs: string[] = [
     "--disable-background-mode",

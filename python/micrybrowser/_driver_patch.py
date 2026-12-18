@@ -13,13 +13,14 @@ every ``Runtime.enable`` Playwright issues.
 
 from __future__ import annotations
 
+import atexit
 import contextlib
-import hashlib
 import os
+import shutil
 import tempfile
 import threading
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Iterator
 
 # Playwright's CDP session class is internal; it is reached through the server
 # `Browser` class exported by lib/coreBundle, whose constructor assigns `this._connection`.
@@ -66,16 +67,20 @@ Module._load = function (request) {
 _lock = threading.Lock()
 _users = 0
 _saved_node_options: str | None = None
+_preload_file: Path | None = None
 
 
 def _preload_path() -> Path:
-    digest = hashlib.sha256(DRIVER_PRELOAD.encode("utf-8")).hexdigest()[:16]
-    path = Path(tempfile.gettempdir()) / f"micrybrowser-driver-{digest}.js"
-    if not path.is_file():
-        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-        tmp.write_text(DRIVER_PRELOAD, encoding="utf-8")
-        os.replace(tmp, path)
-    return path
+    # The driver executes this file, so it lives in a private (0700) directory of
+    # this process: a predictable path in a shared temp dir could be planted.
+    global _preload_file
+    if _preload_file is None:
+        directory = tempfile.mkdtemp(prefix="micrybrowser-driver-")
+        atexit.register(shutil.rmtree, directory, True)
+        path = Path(directory) / "preload.js"
+        path.write_text(DRIVER_PRELOAD, encoding="utf-8")
+        _preload_file = path
+    return _preload_file
 
 
 @contextlib.contextmanager
@@ -103,3 +108,31 @@ def driver_preload() -> Iterator[None]:
                     os.environ.pop("NODE_OPTIONS", None)
                 else:
                     os.environ["NODE_OPTIONS"] = _saved_node_options
+
+
+_sync_local = threading.local()
+
+
+def acquire_sync_playwright() -> dict[str, Any]:
+    """Start (or reuse) this thread's sync Playwright; pair with ``release_sync_playwright``.
+
+    Playwright's sync API refuses a second live instance in a thread, so every
+    browser launched from one thread shares a single driver.
+    """
+    shared = getattr(_sync_local, "shared", None)
+    if shared is None:
+        from playwright.sync_api import sync_playwright
+
+        with driver_preload():
+            playwright = sync_playwright().start()
+        shared = _sync_local.shared = {"playwright": playwright, "users": 0}
+    shared["users"] += 1
+    return shared
+
+
+def release_sync_playwright(shared: dict[str, Any]) -> None:
+    shared["users"] -= 1
+    if shared["users"] == 0:
+        if getattr(_sync_local, "shared", None) is shared:
+            _sync_local.shared = None
+        shared["playwright"].stop()

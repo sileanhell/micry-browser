@@ -42,6 +42,10 @@ CLICK_STATES = ["visible", "enabled", "stable"]
 HOVER_STATES = ["visible", "stable"]
 INPUT_STATES = ["visible", "enabled", "editable"]
 FOCUS_STATES = ["visible", "enabled"]
+# <input> types that are not typed into; press/type focus them without a click.
+NON_TEXT_INPUT_TYPES = frozenset(
+    ["button", "checkbox", "color", "file", "hidden", "image", "radio", "range", "reset", "submit"]
+)
 
 _RETRY_MS = [0, 20, 100, 100, 500]
 
@@ -191,7 +195,8 @@ class _Typist:
         else:
             at = self.last_press + key_gap(cfg, self.prev, ch) / 1000
         shifted = (len(ch) == 1 and ch.isascii() and ch.isalpha() and ch.isupper()) or ch in SHIFT_SYMBOLS
-        text_only = len(ch) == 1 and not ch.isascii()
+        # Without a key on the US layout (non-ASCII, control characters): insertText.
+        text_only = len(ch) == 1 and not (" " <= ch <= "~" or ch in "\r\n")
         # A key cannot go down twice: let the earlier press of the same
         # physical key ("x" before "X", "1" before "!") come up first.
         key = physical_key(ch)
@@ -842,10 +847,18 @@ class Human:
         clicked and focus landed in the target (the caret then sits wherever the
         click put it). With ``require_focus=False`` (press / type) a click that
         does not move focus is fine, as in Playwright: the keys then go to
-        whatever handles them (a <canvas>, document-level key handlers)."""
+        whatever handles them (a <canvas>, document-level key handlers). There,
+        targets that are not text fields (buttons, checkboxes, links, widgets)
+        are focused without a click, as Playwright does: a click would activate
+        them before the key arrives."""
         r = await self.wait_for(target, FOCUS_STATES, deadline, api, bool(opts.get("force")))
         info = await self.worlds.call(r.frame, "info", r.id)
         if info["focused"]:
+            return r, False
+        text_field = (info["editable"] or info["tag"] == "textarea"
+                      or (info["tag"] == "input" and info["type"] not in NON_TEXT_INPUT_TYPES))
+        if not require_focus and not text_field:
+            await self.worlds.call(r.frame, "focus", r.id)
             return r, False
         # A person focuses a field by clicking it: scroll it into view with the
         # wheel and click. When it cannot be brought on screen at all (e.g.

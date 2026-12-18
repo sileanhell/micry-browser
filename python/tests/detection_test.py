@@ -1,8 +1,10 @@
 """Live detection runner for the Python wrapper.
 
 Mirrors javascript/tests/detection.test.mjs: launches the real SunBrowser
-binary and checks local fingerprint invariants, public bot-detection sites and
-captchas (reCAPTCHA v3, Cloudflare Turnstile).
+binary and checks local fingerprint / humanize invariants, public bot-detection
+sites (incolumitas, browserscan, sannysoft, deviceandbrowserinfo, rebrowser,
+BotD, CreepJS, demo.fingerprint.com, fingerprint-scan.com) and captchas
+(reCAPTCHA v3, Cloudflare Turnstile).
 
 Usage: python tests/detection_test.py [--output result.json] [--quick]
 """
@@ -55,6 +57,17 @@ def assert_true(condition: Any, message: str) -> None:
         raise AssertionError(message)
 
 
+def with_retry(fn: Any, attempts: int = 2) -> Any:
+    """External sites hiccup: give each live check a second attempt."""
+    last: Exception | None = None
+    for _ in range(attempts):
+        try:
+            return fn()
+        except Exception as exc:  # noqa: BLE001
+            last = exc
+    raise last or AssertionError("failed")
+
+
 def expected_platform() -> str:
     return "Win32" if sys.platform.startswith("win") else "Linux x86_64"
 
@@ -79,7 +92,14 @@ class LocalHandler(BaseHTTPRequestHandler):
         html = (
             "<!doctype html><html><head><title>micry local</title></head><body>"
             '<button id="btn" onclick="window.__clicked=true">Click me</button>'
-            '<input id="inp" /></body></html>'
+            '<input id="inp" />'
+            '<button id="cnt" onclick="window.__count=(window.__count||0)+1">Count</button>'
+            "<input id=\"q\" oninput=\"history.replaceState(null,'','?q='+encodeURIComponent(this.value))\" />"
+            '<textarea id="ta"></textarea>'
+            "<script>window.__ev = { moves: 0, keys: 0 };"
+            'addEventListener("mousemove", (e) => { if (e.isTrusted) window.__ev.moves++; }, true);'
+            'addEventListener("keydown", (e) => { if (e.isTrusted) window.__ev.keys++; }, true);</script>'
+            "</body></html>"
         ).encode("utf-8")
         self.send_response(200)
         self.send_header("content-type", "text/html; charset=utf-8")
@@ -346,10 +366,28 @@ def run_local_checks() -> tuple[str | None, dict[str, Any]]:
             def humanize_check() -> dict[str, Any]:
                 page.click("#btn")
                 page.fill("#inp", "hello micry")
-                state = page.evaluate("() => ({clicked: window.__clicked === true, value: document.querySelector('#inp')?.value})")
+                state = page.evaluate(
+                    "() => ({clicked: window.__clicked === true, value: document.querySelector('#inp')?.value, ...window.__ev})"
+                )
                 assert_true(state["clicked"], "humanized click did not fire")
                 assert_true(state["value"] == "hello micry", f"humanized fill value={state['value']}")
-                return state
+                # Playwright's own click moves the mouse once and its fill sends no keys.
+                assert_true(state["moves"] > 3, f"only {state['moves']} trusted mousemove events: click was not humanized")
+                assert_true(state["keys"] >= len("hello micry"), f"only {state['keys']} trusted keydown events: fill was not humanized")
+
+                # press focuses a button without clicking it: one activation, not two.
+                page.press("#cnt", "Enter")
+                count = page.evaluate("() => window.__count")
+                assert_true(count == 1, f"press Enter on a button activated it {count} times")
+                # history.replaceState while typing keeps the element ids of the running action.
+                page.fill("#q", "xyz")
+                q = page.input_value("#q")
+                assert_true(q == "xyz", f"fill with replaceState value={q}")
+                # Characters without a key (tab) are inserted as text.
+                page.fill("#ta", "a\tb")
+                ta = page.input_value("#ta")
+                assert_true(ta == "a\tb", f"fill with a tab value={ta!r}")
+                return {**state, "count": count}
 
             run_check("local:humanize", humanize_check)
 
@@ -381,172 +419,213 @@ def run_local_checks() -> tuple[str | None, dict[str, Any]]:
     return chrome_version, fp
 
 
+LIVE: dict[str, Any] = {"headless": True, "locale": "en-US", "timezone": "Europe/Chisinau"}
+
+# bot-detector.rebrowser.net tests that must pass. runtimeEnableLeak stays red:
+# Playwright needs CDP Runtime.enable, and Chrome then serializes console arguments.
+REBROWSER_REQUIRED = [
+    "navigatorWebdriver",
+    "viewport",
+    "pwInitScripts",
+    "platformMismatch",
+    "mobileEmulation",
+    "popupBlocking",
+    "ipcFloodingProtection",
+    "cdpBindingGlobals",
+    "headless",
+    "workerConsistency",
+    "nativeTampering",
+    "storagePartitioning",
+]
+
+
+def live(run: Any, options: dict[str, Any] | None = None) -> Any:
+    return lambda: with_retry(lambda: with_page(options or LIVE, run))
+
+
 def run_live_checks() -> None:
-    def bot_incolumitas() -> dict[str, Any]:
-        last: Exception | None = None
-        for _ in range(2):
-            try:
-                def run(page: Any) -> dict[str, Any]:
-                    page.goto("https://bot.incolumitas.com/", wait_until="load", timeout=60000)
-                    page.wait_for_function("() => window.old_results && window.new_results", timeout=15000)
-                    results = page.evaluate("() => ({old: window.old_results, new: window.new_results})")
-                    fails = [
-                        f"intoli.{k}" for k, v in (results["old"].get("intoli") or {}).items() if v != "OK"
-                    ] + [
-                        f"fpscanner.{k}" for k, v in (results["old"].get("fpscanner") or {}).items() if v != "OK"
-                    ] + [
-                        f"new.{k}" for k, v in (results.get("new") or {}).items() if v != "OK"
-                    ]
-                    assert_true(not fails, f"unexpected fails: {', '.join(fails)}")
-                    return {"fails": fails}
+    def bot_incolumitas(page: Any) -> dict[str, Any]:
+        page.goto("https://bot.incolumitas.com/", wait_until="load", timeout=60000)
+        page.wait_for_function("() => window.old_results && window.new_results", timeout=15000)
+        results = page.evaluate("() => ({old: window.old_results, new: window.new_results})")
+        fails = [
+            f"intoli.{k}" for k, v in (results["old"].get("intoli") or {}).items() if v != "OK"
+        ] + [
+            f"fpscanner.{k}" for k, v in (results["old"].get("fpscanner") or {}).items() if v != "OK"
+        ] + [
+            f"new.{k}" for k, v in (results.get("new") or {}).items() if v != "OK"
+        ]
+        assert_true(not fails, f"unexpected fails: {', '.join(fails)}")
+        return {"fails": fails}
 
-                return with_page({"headless": True, "locale": "en-US", "timezone": "Europe/Chisinau"}, run)
-            except Exception as exc:  # noqa: BLE001
-                last = exc
-        raise last or AssertionError("failed")
+    run_check("site:bot.incolumitas.com", live(bot_incolumitas))
 
-    run_check("site:bot.incolumitas.com", bot_incolumitas)
+    def browserscan(page: Any) -> dict[str, Any]:
+        page.goto("https://browserscan.net/bot-detection", wait_until="domcontentloaded", timeout=60000)
+        try:
+            page.wait_for_function("() => /Test Results:\\s*Normal/i.test(document.body.innerText)", timeout=25000)
+        except Exception:  # noqa: BLE001
+            pass
+        text = page.evaluate("() => document.body.innerText")
+        match = re.search(r"Test Results:\s*([A-Za-z ]+)", text, re.I)
+        result = match.group(1).strip() if match else ""
+        assert_true("normal" in result.lower(), f"browserscan result={result}")
+        assert_true(not re.search("Detected|Abnormal", result, re.I), f"browserscan result={result}")
+        return {"result": result}
 
-    def browserscan() -> dict[str, Any]:
-        last: Exception | None = None
-        for _ in range(2):
-            try:
-                def run(page: Any) -> dict[str, Any]:
-                    page.goto("https://browserscan.net/bot-detection", wait_until="domcontentloaded", timeout=60000)
-                    try:
-                        page.wait_for_function("() => /Test Results:\\s*Normal/i.test(document.body.innerText)", timeout=25000)
-                    except Exception:  # noqa: BLE001
-                        pass
-                    text = page.evaluate("() => document.body.innerText")
-                    match = re.search(r"Test Results:\s*([A-Za-z ]+)", text, re.I)
-                    result = match.group(1).strip() if match else ""
-                    assert_true("normal" in result.lower(), f"browserscan result={result}")
-                    assert_true(not re.search("Detected|Abnormal", result, re.I), f"browserscan result={result}")
-                    return {"result": result}
+    run_check("site:browserscan.net", live(browserscan))
 
-                return with_page({"headless": True, "locale": "en-US", "timezone": "Europe/Chisinau"}, run)
-            except Exception as exc:  # noqa: BLE001
-                last = exc
-        raise last or AssertionError("failed")
+    def sannysoft(page: Any) -> dict[str, Any]:
+        page.goto("https://bot.sannysoft.com/", wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_function("() => document.querySelectorAll('table tr').length > 10", timeout=20000)
+        page.wait_for_timeout(3000)
+        rows = page.evaluate(
+            "() => [...document.querySelectorAll('table tr')].map(tr => [...tr.querySelectorAll('td,th')].map(td => td.innerText.trim())).filter(r => r.length)"
+        )
+        failed = [r for r in rows if any(re.search("failed", c, re.I) for c in r)]
+        assert_true(not failed, f"failed rows: {failed[:5]}")
+        wd = next((r for r in rows if any(re.match(r"^WebDriver\b", c, re.I) for c in r)), None)
+        assert_true(wd and any(re.search("passed", c, re.I) for c in wd), f"webdriver row: {wd}")
+        return {"rows": len(rows), "webdriverRow": wd}
 
-    run_check("site:browserscan.net", browserscan)
+    run_check("site:bot.sannysoft.com", live(sannysoft))
 
-    def sannysoft() -> dict[str, Any]:
-        def run(page: Any) -> dict[str, Any]:
-            page.goto("https://bot.sannysoft.com/", wait_until="domcontentloaded", timeout=60000)
-            page.wait_for_function("() => document.querySelectorAll('table tr').length > 10", timeout=20000)
-            page.wait_for_timeout(3000)
-            rows = page.evaluate(
-                "() => [...document.querySelectorAll('table tr')].map(tr => [...tr.querySelectorAll('td,th')].map(td => td.innerText.trim())).filter(r => r.length)"
-            )
-            failed = [r for r in rows if any(re.search("failed", c, re.I) for c in r)]
-            assert_true(not failed, f"failed rows: {failed[:5]}")
-            wd = next((r for r in rows if any(re.match(r"^WebDriver\b", c, re.I) for c in r)), None)
-            assert_true(wd and any(re.search("passed", c, re.I) for c in wd), f"webdriver row: {wd}")
-            return {"rows": len(rows), "webdriverRow": wd}
+    def deviceandbrowserinfo(page: Any) -> dict[str, Any]:
+        page.goto("https://deviceandbrowserinfo.com/are_you_a_bot", wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_function('() => /"isBot"/.test(document.body.innerText)', timeout=20000)
+        page.wait_for_timeout(1500)
+        data = page.evaluate(
+            """() => { const t = document.body.innerText; const i = t.indexOf('{'); const j = t.lastIndexOf('}'); try { return JSON.parse(t.slice(i, j + 1)); } catch { return null; } }"""
+        )
+        assert_true(data and data.get("details"), "could not parse detection JSON")
+        unexpected = [k for k, v in data["details"].items() if v is True]
+        assert_true(not unexpected, f"unexpected signals: {', '.join(unexpected)}")
+        assert_true(data.get("isBot") is False, f"isBot=true signals={', '.join(unexpected)}")
+        return {"isBot": data.get("isBot"), "details": data["details"]}
 
-        return with_page({"headless": True, "locale": "en-US", "timezone": "Europe/Chisinau"}, run)
+    run_check("site:deviceandbrowserinfo.com", live(deviceandbrowserinfo))
 
-    run_check("site:bot.sannysoft.com", sannysoft)
+    def rebrowser(page: Any) -> dict[str, Any]:
+        page.goto("https://bot-detector.rebrowser.net/", wait_until="load", timeout=60000)
+        page.wait_for_timeout(5000)
+        # Read through the locator: document.getElementById('detections-json') from a
+        # page script is itself one of the tests (sourceUrlLeak).
+        detections = json.loads(
+            page.locator("#detections-json").evaluate("e => ('value' in e ? e.value : e.textContent)")
+        )
+        red = [d["type"] for d in detections if d.get("rating", 0) > 0]
+        ran = {d["type"] for d in detections}
+        missing = [t for t in REBROWSER_REQUIRED if t not in ran]
+        failed = [t for t in red if t in REBROWSER_REQUIRED]
+        assert_true(not missing, f"tests did not run: {', '.join(missing)}")
+        assert_true(not failed, f"detected: {', '.join(failed)}")
+        return {"red": red}
 
-    def deviceandbrowserinfo() -> dict[str, Any]:
-        def run(page: Any) -> dict[str, Any]:
-            page.goto("https://deviceandbrowserinfo.com/are_you_a_bot", wait_until="domcontentloaded", timeout=60000)
-            page.wait_for_function('() => /"isBot"/.test(document.body.innerText)', timeout=20000)
-            page.wait_for_timeout(1500)
-            data = page.evaluate(
-                """() => { const t = document.body.innerText; const i = t.indexOf('{'); const j = t.lastIndexOf('}'); try { return JSON.parse(t.slice(i, j + 1)); } catch { return null; } }"""
-            )
-            assert_true(data and data.get("details"), "could not parse detection JSON")
-            unexpected = [k for k, v in data["details"].items() if v is True]
-            assert_true(not unexpected, f"unexpected signals: {', '.join(unexpected)}")
-            assert_true(data.get("isBot") is False, f"isBot=true signals={', '.join(unexpected)}")
-            return {"isBot": data.get("isBot"), "details": data["details"]}
+    run_check("site:bot-detector.rebrowser.net", live(rebrowser))
 
-        return with_page({"headless": True, "locale": "en-US", "timezone": "Europe/Chisinau"}, run)
+    def botd(page: Any) -> dict[str, Any]:
+        page.goto("https://fingerprintjs.github.io/BotD/main/", wait_until="load", timeout=60000)
+        page.wait_for_function("() => /Detection result:/.test(document.body.innerText)", timeout=20000)
+        text = page.evaluate("() => document.body.innerText")
+        match = re.search(r"\{[^}]*\}", text.split("Detection result:", 1)[-1])
+        assert_true(match, "BotD result not found")
+        result = json.loads(match.group(0))
+        assert_true(result.get("bot") is False, f"BotD result={result}")
+        return result
 
-    run_check("site:deviceandbrowserinfo.com", deviceandbrowserinfo)
+    run_check("site:fingerprintjs.github.io/BotD", live(botd))
 
-    def fingerprint_demo() -> dict[str, Any]:
-        def run(page: Any) -> dict[str, Any]:
-            page.goto("https://demo.fingerprint.com/web-scraping", wait_until="domcontentloaded", timeout=60000)
-            page.wait_for_timeout(4000)
+    def creepjs(page: Any) -> dict[str, Any]:
+        page.goto("https://abrahamjuliot.github.io/creepjs/", wait_until="load", timeout=60000)
+        page.wait_for_function("() => /\\d+% stealth/.test(document.body.innerText)", timeout=30000)
+        text = page.evaluate("() => document.body.innerText")
+
+        def pct(label: str) -> int | None:
+            match = re.search(rf"(\d+)% {label}\b", text)
+            return int(match.group(1)) if match else None
+
+        scores = {"likeHeadless": pct("like headless"), "headless": pct("headless"), "stealth": pct("stealth")}
+        assert_true(scores["headless"] == 0, f"CreepJS headless={scores['headless']}%")
+        assert_true(scores["stealth"] == 0, f"CreepJS stealth={scores['stealth']}%")
+        return scores
+
+    run_check("site:creepjs", live(creepjs))
+
+    def fingerprint_demo(page: Any) -> dict[str, Any]:
+        page.goto("https://demo.fingerprint.com/web-scraping", wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_timeout(4000)
+        status = 0
+        try:
+            with page.expect_response(lambda r: "/api/flights" in r.url, timeout=20000) as resp_info:
+                page.get_by_role("button", name="Search").click(timeout=10000)
+            status = resp_info.value.status
+        except Exception:  # noqa: BLE001
             status = 0
-            try:
-                with page.expect_response(lambda r: "/api/flights" in r.url, timeout=20000) as resp_info:
-                    page.get_by_role("button", name="Search").click(timeout=10000)
-                status = resp_info.value.status
-            except Exception:  # noqa: BLE001
-                status = 0
-            assert_true(status == 200, f"flights API status={status or 'none'} (bot detection blocked)")
-            return {"status": status}
+        assert_true(status == 200, f"flights API status={status or 'none'} (bot detection blocked)")
+        return {"status": status}
 
-        return with_page({"headless": True, "locale": "en-US", "timezone": "Europe/Chisinau"}, run)
+    run_check("site:demo.fingerprint.com", lambda: with_page(LIVE, fingerprint_demo), blocking=False)
 
-    run_check("site:demo.fingerprint.com", fingerprint_demo, blocking=False)
+    def fingerprint_scan(page: Any) -> dict[str, Any]:
+        page.goto("https://fingerprint-scan.com/", wait_until="load", timeout=60000)
+        page.wait_for_function("() => /Fingerprint collected successfully/.test(document.body.innerText)", timeout=40000)
+        page.wait_for_timeout(1500)
+        text = page.evaluate("() => document.body.innerText")
+        match = re.search(r"Bot score\s+(\d+)\s*/100", text)
+        assert_true(match, "bot score not found")
+        score = int(match.group(1))
+        assert_true(score < 50, f"bot score={score}/100")
+        return {"score": score}
 
-    def recaptcha_v3() -> dict[str, Any]:
-        def run(page: Any) -> dict[str, Any]:
-            page.goto("https://recaptcha-demo.appspot.com/recaptcha-v3-request-scores.php", wait_until="domcontentloaded", timeout=60000)
-            score: float | None = None
-            for _ in range(20):
-                page.wait_for_timeout(1000)
-                text = page.evaluate("() => document.body.innerText")
-                match = (
-                    re.search(r"score[:\s]+([0-9.]+)", text, re.I)
-                    or re.search(r'"score"\s*:\s*([0-9.]+)', text)
-                    or re.search(r"The score is\s*([0-9.]+)", text, re.I)
-                )
-                if match:
-                    score = float(match.group(1))
-                    break
-            assert_true(score is not None, "reCAPTCHA v3 score not found")
-            assert_true(score >= 0.7, f"reCAPTCHA v3 score={score} < 0.7")
-            return {"score": score}
+    run_check("site:fingerprint-scan.com", live(fingerprint_scan), blocking=False)
 
-        return with_page({"headless": True, "locale": "en-US", "timezone": "Europe/Chisinau"}, run)
+    def recaptcha_v3(page: Any) -> dict[str, Any]:
+        page.goto("https://recaptcha-demo.appspot.com/recaptcha-v3-request-scores.php", wait_until="domcontentloaded", timeout=60000)
+        score: float | None = None
+        for _ in range(20):
+            page.wait_for_timeout(1000)
+            text = page.evaluate("() => document.body.innerText")
+            match = (
+                re.search(r"score[:\s]+([0-9.]+)", text, re.I)
+                or re.search(r'"score"\s*:\s*([0-9.]+)', text)
+                or re.search(r"The score is\s*([0-9.]+)", text, re.I)
+            )
+            if match:
+                score = float(match.group(1))
+                break
+        assert_true(score is not None, "reCAPTCHA v3 score not found")
+        assert_true(score >= 0.7, f"reCAPTCHA v3 score={score} < 0.7")
+        return {"score": score}
 
-    run_check("captcha:recaptcha_v3", recaptcha_v3)
+    run_check("captcha:recaptcha_v3", live(recaptcha_v3))
 
-    def turnstile() -> dict[str, Any]:
-        last: Exception | None = None
-        for _ in range(2):
-            try:
-                def run(page: Any) -> dict[str, Any]:
-                    page.goto("https://peak.fo/demo/cloudflare-turnstile", wait_until="domcontentloaded", timeout=60000)
-                    page.wait_for_timeout(7000)
-                    box = None
-                    for frame in page.frames:
-                        if "challenges.cloudflare.com" not in frame.url:
-                            continue
-                        box = frame.frame_element().bounding_box()
-                        if box:
-                            break
-                    assert_true(box, "Turnstile iframe not found")
-                    page.mouse.move(box["x"] + 10, box["y"] + 32)
-                    page.mouse.down()
-                    page.wait_for_timeout(140)
-                    page.mouse.up()
-                    token = ""
-                    for _ in range(15):
-                        page.wait_for_timeout(1000)
-                        token = page.evaluate(
-                            "() => { const el = document.querySelector('[name=cf-turnstile-response]'); return el ? el.value : ''; }"
-                        )
-                        if token:
-                            break
-                    assert_true(token, "Turnstile token not received")
-                    return {"tokenPrefix": token[:20]}
+    def turnstile(page: Any) -> dict[str, Any]:
+        page.goto("https://peak.fo/demo/cloudflare-turnstile", wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_timeout(7000)
+        box = None
+        for frame in page.frames:
+            if "challenges.cloudflare.com" not in frame.url:
+                continue
+            box = frame.frame_element().bounding_box()
+            if box:
+                break
+        assert_true(box, "Turnstile iframe not found")
+        page.mouse.move(box["x"] + 10, box["y"] + 32)
+        page.mouse.down()
+        page.wait_for_timeout(140)
+        page.mouse.up()
+        token = ""
+        for _ in range(15):
+            page.wait_for_timeout(1000)
+            token = page.evaluate(
+                "() => { const el = document.querySelector('[name=cf-turnstile-response]'); return el ? el.value : ''; }"
+            )
+            if token:
+                break
+        assert_true(token, "Turnstile token not received")
+        return {"tokenPrefix": token[:20]}
 
-                return with_page(
-                    {"headless": True, "locale": "en-US", "timezone": "Europe/Chisinau", "humanize": True},
-                    run,
-                )
-            except Exception as exc:  # noqa: BLE001
-                last = exc
-        raise last or AssertionError("failed")
-
-    run_check("captcha:cloudflare_turnstile", turnstile)
+    run_check("captcha:cloudflare_turnstile", live(turnstile, {**LIVE, "humanize": True}))
 
 
 def main() -> int:

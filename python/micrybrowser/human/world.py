@@ -409,12 +409,15 @@ def _stale(exc: BaseException) -> bool:
 
 
 class _FrameRec:
-    __slots__ = ("session", "cdp_id", "ctx")
+    """``verify``: the frame navigated since the world was made; check it before use."""
+
+    __slots__ = ("session", "cdp_id", "ctx", "verify")
 
     def __init__(self, session: Any, cdp_id: str) -> None:
         self.session = session
         self.cdp_id = cdp_id
         self.ctx: Optional[int] = None
+        self.verify = False
 
 
 class Worlds:
@@ -426,7 +429,7 @@ class Worlds:
         self._frames: Dict[Any, _FrameRec] = {}
         self._lock: Optional[asyncio.Lock] = None
         try:
-            page.on("framenavigated", self.invalidate)
+            page.on("framenavigated", self._navigated)
             page.on("framedetached", self.invalidate)
         except Exception:  # pragma: no cover - emitter missing in mocks
             pass
@@ -446,6 +449,23 @@ class Worlds:
         doomed = [f for f in self._frames if f is frame or _is_descendant(f, frame)]
         for f in doomed:
             self._frames.pop(f, None)
+
+    def _navigated(self, frame: Any) -> None:
+        """Same-document navigations (history.pushState / replaceState, hash
+        changes) also fire ``framenavigated`` but keep the document and its
+        worlds: element ids resolved earlier in a running action stay valid. The
+        world is checked before its next use and recreated only when it is gone."""
+        for f, rec in self._frames.items():
+            if f is frame or _is_descendant(f, frame):
+                rec.verify = True
+
+    @staticmethod
+    async def _alive(rec: _FrameRec) -> bool:
+        try:
+            res = await rec.session.send("Runtime.evaluate", {"expression": "1", "contextId": rec.ctx})
+        except Error:
+            return False
+        return "exceptionDetails" not in res
 
     async def _locate(self, frame: Any) -> _FrameRec:
         rec = self._frames.get(frame)
@@ -493,6 +513,12 @@ class Worlds:
 
     async def _ready(self, frame: Any) -> _FrameRec:
         rec = await self._locate(frame)
+        if rec.verify:
+            rec.verify = False
+            if rec.ctx is None or not await self._alive(rec):
+                if self._frames.get(frame) is rec:
+                    del self._frames[frame]
+                rec = await self._locate(frame)
         if rec.ctx is not None:
             return rec
         if self._lock is None:

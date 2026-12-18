@@ -194,14 +194,14 @@ def resolve_geoip_sync(proxy: str | Mapping[str, Any] | None = None, timeout_ms:
         except Exception:  # noqa: BLE001
             return None
 
-    from playwright.sync_api import sync_playwright
+    from ._driver_patch import acquire_sync_playwright, release_sync_playwright
 
-    pw = sync_playwright().start()
+    shared = acquire_sync_playwright()
     try:
         kwargs: dict[str, Any] = {"timeout": timeout_ms, "ignore_https_errors": True}
         if normalized:
             kwargs["proxy"] = normalized
-        ctx = pw.request.new_context(**kwargs)
+        ctx = shared["playwright"].request.new_context(**kwargs)
         try:
             resp = ctx.get(_GEO_URL)
             if not resp.ok:
@@ -212,7 +212,7 @@ def resolve_geoip_sync(proxy: str | Mapping[str, Any] | None = None, timeout_ms:
     except Exception:  # noqa: BLE001 - geoip is optional
         return None
     finally:
-        pw.stop()
+        release_sync_playwright(shared)
 
 
 async def resolve_geoip_async(proxy: str | Mapping[str, Any] | None = None, timeout_ms: int = 12000) -> dict[str, Any] | None:

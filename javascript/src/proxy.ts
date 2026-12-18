@@ -17,15 +17,11 @@ export function normalizeProxy(proxy?: ProxyOption): NormalizedProxy | undefined
       password: proxy.password,
     };
   }
-  let url: URL;
-  try {
-    url = new URL(proxy);
-  } catch {
-    // Allow host:port without scheme.
-    url = new URL(`http://${proxy}`);
-  }
-  const username = url.username ? decodeURIComponent(url.username) : undefined;
-  const password = url.password ? decodeURIComponent(url.password) : undefined;
+  // "user:pass@host:port" parses as a URL with the scheme "user:", so the scheme
+  // check is explicit.
+  const url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(proxy) ? proxy : `http://${proxy}`);
+  const username = url.username ? decode(url.username) : undefined;
+  const password = url.password ? decode(url.password) : undefined;
   url.username = "";
   url.password = "";
   return {
@@ -33,6 +29,14 @@ export function normalizeProxy(proxy?: ProxyOption): NormalizedProxy | undefined
     username,
     password,
   };
+}
+
+function decode(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
 }
 
 export function isSocksProxy(proxy?: NormalizedProxy): boolean {

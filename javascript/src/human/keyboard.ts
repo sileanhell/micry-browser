@@ -64,11 +64,6 @@ export const SHIFT_SYMBOL_KEYCODES: Record<string, number> = {
   '~': 192,
 };
 
-function isAscii(ch: string): boolean {
-  const code = ch.codePointAt(0);
-  return code !== undefined && code < 128;
-}
-
 // ---------------------------------------------------------------------------
 // Key timing (shared by the humanize engine)
 // ---------------------------------------------------------------------------
@@ -190,7 +185,9 @@ export class Typist {
     else if (this.delay !== undefined && this.delay !== null) at = this.lastPress + this.delay;
     else at = this.lastPress + keyGap(cfg, this.prev, ch);
     const shifted = isUpper(ch) || SHIFT_SYMBOLS.has(ch);
-    const textOnly = !isAscii(ch);
+    // Without a key on Playwright's US layout (non-ASCII, control characters
+    // other than Enter's "\n" / "\r"): insertText.
+    const textOnly = !((ch.length === 1 && ch >= ' ' && ch <= '~') || ch === '\n' || ch === '\r');
     // A key cannot go down twice: let the earlier press of the same physical
     // key ("x" before "X", "1" before "!") come up first.
     const key = physicalKey(ch);

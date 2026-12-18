@@ -4,7 +4,8 @@
  * Launches the real SunBrowser binary and checks:
  *  - deterministic local fingerprint / header / humanize invariants
  *  - public bot-detection sites (bot.incolumitas.com, browserscan.net, bot.sannysoft.com,
- *    deviceandbrowserinfo.com, demo.fingerprint.com)
+ *    deviceandbrowserinfo.com, bot-detector.rebrowser.net, BotD, CreepJS,
+ *    demo.fingerprint.com, fingerprint-scan.com)
  *  - captchas (reCAPTCHA v3 score, Cloudflare Turnstile)
  *
  * Usage: node tests/detection.test.mjs [--output result.json] [--quick]
@@ -39,6 +40,19 @@ async function runCheck(name, fn, { blocking = true } = {}) {
     record(name, false, { error: String(err?.message ?? err).slice(0, 500) }, blocking);
     return false;
   }
+}
+
+/** External sites hiccup: give each live check a second attempt. */
+async function withRetry(fn, attempts = 2) {
+  let lastErr;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr;
 }
 
 function expectedPlatform() {
@@ -85,6 +99,14 @@ function startLocalServer() {
       res.end(`<!doctype html><html><head><title>micry local</title></head><body>
         <button id="btn" onclick="window.__clicked=true">Click me</button>
         <input id="inp" />
+        <button id="cnt" onclick="window.__count=(window.__count||0)+1">Count</button>
+        <input id="q" oninput="history.replaceState(null,'','?q='+encodeURIComponent(this.value))" />
+        <textarea id="ta"></textarea>
+        <script>
+          window.__ev = { moves: 0, keys: 0 };
+          addEventListener("mousemove", (e) => { if (e.isTrusted) window.__ev.moves++; }, true);
+          addEventListener("keydown", (e) => { if (e.isTrusted) window.__ev.keys++; }, true);
+        </script>
       </body></html>`);
     });
     server.listen(0, "127.0.0.1", () => {
@@ -306,10 +328,27 @@ async function runLocalChecks() {
         const state = await page.evaluate(() => ({
           clicked: window.__clicked === true,
           value: document.querySelector("#inp")?.value,
+          ...window.__ev,
         }));
         assert(state.clicked, "humanized click did not fire");
         assert(state.value === "hello micry", `humanized fill value=${state.value}`);
-        return state;
+        // Playwright's own click moves the mouse once and its fill sends no keys.
+        assert(state.moves > 3, `only ${state.moves} trusted mousemove events: click was not humanized`);
+        assert(state.keys >= "hello micry".length, `only ${state.keys} trusted keydown events: fill was not humanized`);
+
+        // press focuses a button without clicking it: one activation, not two.
+        await page.press("#cnt", "Enter");
+        const count = await page.evaluate(() => window.__count);
+        assert(count === 1, `press Enter on a button activated it ${count} times`);
+        // history.replaceState while typing keeps the element ids of the running action.
+        await page.fill("#q", "xyz");
+        const q = await page.inputValue("#q");
+        assert(q === "xyz", `fill with replaceState value=${q}`);
+        // Characters without a key (tab) are inserted as text.
+        await page.fill("#ta", "a\tb");
+        const ta = await page.inputValue("#ta");
+        assert(ta === "a\tb", `fill with a tab value=${JSON.stringify(ta)}`);
+        return { ...state, count };
       });
     });
 
@@ -330,97 +369,157 @@ async function runLocalChecks() {
   return { chromeVersion, fp };
 }
 
+const LIVE = { headless: true, locale: "en-US", timezone: "Europe/Chisinau" };
+
+// bot-detector.rebrowser.net tests that must pass. runtimeEnableLeak stays red:
+// Playwright needs CDP Runtime.enable, and Chrome then serializes console arguments.
+const REBROWSER_REQUIRED = [
+  "navigatorWebdriver",
+  "viewport",
+  "pwInitScripts",
+  "platformMismatch",
+  "mobileEmulation",
+  "popupBlocking",
+  "ipcFloodingProtection",
+  "cdpBindingGlobals",
+  "headless",
+  "workerConsistency",
+  "nativeTampering",
+  "storagePartitioning",
+];
+
 async function runLiveChecks() {
-  await runCheck("site:bot.incolumitas.com", async () => {
-    let lastErr;
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        return await withPage({ headless: true, locale: "en-US", timezone: "Europe/Chisinau" }, async ({ page }) => {
-          await page.goto("https://bot.incolumitas.com/", { waitUntil: "load", timeout: 60000 });
-          await page.waitForFunction(() => window.old_results && window.new_results, null, { timeout: 15000 });
-          const results = await page.evaluate(() => ({ old: window.old_results, new: window.new_results }));
-          const fails = [
-            ...Object.entries(results.old?.intoli || {}).filter(([, v]) => v !== "OK").map(([k]) => `intoli.${k}`),
-            ...Object.entries(results.old?.fpscanner || {}).filter(([, v]) => v !== "OK").map(([k]) => `fpscanner.${k}`),
-            ...Object.entries(results.new || {}).filter(([, v]) => v !== "OK").map(([k]) => `new.${k}`),
-          ];
-          assert(fails.length === 0, `unexpected fails: ${fails.join(", ")}`);
-          return { fails };
+  await runCheck("site:bot.incolumitas.com", () =>
+    withRetry(() =>
+      withPage(LIVE, async ({ page }) => {
+        await page.goto("https://bot.incolumitas.com/", { waitUntil: "load", timeout: 60000 });
+        await page.waitForFunction(() => window.old_results && window.new_results, null, { timeout: 15000 });
+        const results = await page.evaluate(() => ({ old: window.old_results, new: window.new_results }));
+        const fails = [
+          ...Object.entries(results.old?.intoli || {}).filter(([, v]) => v !== "OK").map(([k]) => `intoli.${k}`),
+          ...Object.entries(results.old?.fpscanner || {}).filter(([, v]) => v !== "OK").map(([k]) => `fpscanner.${k}`),
+          ...Object.entries(results.new || {}).filter(([, v]) => v !== "OK").map(([k]) => `new.${k}`),
+        ];
+        assert(fails.length === 0, `unexpected fails: ${fails.join(", ")}`);
+        return { fails };
+      })
+    )
+  );
+
+  await runCheck("site:browserscan.net", () =>
+    withRetry(() =>
+      withPage(LIVE, async ({ page }) => {
+        await page.goto("https://browserscan.net/bot-detection", { waitUntil: "domcontentloaded", timeout: 60000 });
+        await page.waitForFunction(() => /Test Results:\s*Normal/i.test(document.body.innerText), null, { timeout: 25000 }).catch(() => {});
+        const text = await page.evaluate(() => document.body.innerText);
+        const result = text.match(/Test Results:\s*([A-Za-z ]+)/i)?.[1]?.trim() ?? "";
+        assert(/Normal/i.test(result), `browserscan result=${result}`);
+        assert(!/Detected|Abnormal/i.test(result), `browserscan result=${result}`);
+        return { result };
+      })
+    )
+  );
+
+  await runCheck("site:bot.sannysoft.com", () =>
+    withRetry(() =>
+      withPage(LIVE, async ({ page }) => {
+        await page.goto("https://bot.sannysoft.com/", { waitUntil: "domcontentloaded", timeout: 60000 });
+        await page.waitForFunction(() => document.querySelectorAll("table tr").length > 10, null, { timeout: 20000 });
+        await page.waitForTimeout(3000);
+        const rows = await page.evaluate(() =>
+          [...document.querySelectorAll("table tr")]
+            .map((tr) => [...tr.querySelectorAll("td,th")].map((td) => td.innerText.trim()))
+            .filter((r) => r.length)
+        );
+        const failed = rows.filter((r) => r.some((c) => /failed/i.test(c)));
+        assert(failed.length === 0, `failed rows: ${JSON.stringify(failed.slice(0, 5))}`);
+        const webdriverRow = rows.find((r) => r.some((c) => /^WebDriver\b/i.test(c)));
+        assert(webdriverRow && webdriverRow.some((c) => /passed/i.test(c)), `webdriver row: ${JSON.stringify(webdriverRow)}`);
+        return { rows: rows.length, webdriverRow };
+      })
+    )
+  );
+
+  await runCheck("site:deviceandbrowserinfo.com", () =>
+    withRetry(() =>
+      withPage(LIVE, async ({ page }) => {
+        await page.goto("https://deviceandbrowserinfo.com/are_you_a_bot", { waitUntil: "domcontentloaded", timeout: 60000 });
+        await page.waitForFunction(() => /"isBot"/.test(document.body.innerText), null, { timeout: 20000 });
+        await page.waitForTimeout(1500);
+        const data = await page.evaluate(() => {
+          const t = document.body.innerText;
+          const i = t.indexOf("{");
+          const j = t.lastIndexOf("}");
+          try {
+            return JSON.parse(t.slice(i, j + 1));
+          } catch {
+            return null;
+          }
         });
-      } catch (err) {
-        lastErr = err;
-      }
-    }
-    throw lastErr;
-  });
+        assert(data && data.details, "could not parse detection JSON");
+        const unexpected = Object.entries(data.details)
+          .filter(([, v]) => v === true)
+          .map(([k]) => k);
+        assert(unexpected.length === 0, `unexpected signals: ${unexpected.join(", ")}`);
+        assert(data.isBot === false, `isBot=true signals=${unexpected.join(", ")}`);
+        return { isBot: data.isBot, details: data.details };
+      })
+    )
+  );
 
-  await runCheck("site:browserscan.net", async () => {
-    let lastErr;
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        return await withPage({ headless: true, locale: "en-US", timezone: "Europe/Chisinau" }, async ({ page }) => {
-          await page.goto("https://browserscan.net/bot-detection", { waitUntil: "domcontentloaded", timeout: 60000 });
-          await page.waitForFunction(() => /Test Results:\s*Normal/i.test(document.body.innerText), null, { timeout: 25000 }).catch(() => {});
-          const text = await page.evaluate(() => document.body.innerText);
-          const result = text.match(/Test Results:\s*([A-Za-z ]+)/i)?.[1]?.trim() ?? "";
-          assert(/Normal/i.test(result), `browserscan result=${result}`);
-          assert(!/Detected|Abnormal/i.test(result), `browserscan result=${result}`);
-          return { result };
-        });
-      } catch (err) {
-        lastErr = err;
-      }
-    }
-    throw lastErr;
-  });
+  await runCheck("site:bot-detector.rebrowser.net", () =>
+    withRetry(() =>
+      withPage(LIVE, async ({ page }) => {
+        await page.goto("https://bot-detector.rebrowser.net/", { waitUntil: "load", timeout: 60000 });
+        await page.waitForTimeout(5000);
+        // Read through the locator: document.getElementById('detections-json') from a
+        // page script is itself one of the tests (sourceUrlLeak).
+        const detections = JSON.parse(await page.locator("#detections-json").evaluate((e) => ("value" in e ? e.value : e.textContent)));
+        const red = detections.filter((d) => d.rating > 0).map((d) => d.type);
+        const ran = new Set(detections.map((d) => d.type));
+        const missing = REBROWSER_REQUIRED.filter((t) => !ran.has(t));
+        const failed = red.filter((t) => REBROWSER_REQUIRED.includes(t));
+        assert(missing.length === 0, `tests did not run: ${missing.join(", ")}`);
+        assert(failed.length === 0, `detected: ${failed.join(", ")}`);
+        return { red };
+      })
+    )
+  );
 
-  await runCheck("site:bot.sannysoft.com", async () => {
-    return await withPage({ headless: true, locale: "en-US", timezone: "Europe/Chisinau" }, async ({ page }) => {
-      await page.goto("https://bot.sannysoft.com/", { waitUntil: "domcontentloaded", timeout: 60000 });
-      await page.waitForFunction(() => document.querySelectorAll("table tr").length > 10, null, { timeout: 20000 });
-      await page.waitForTimeout(3000);
-      const rows = await page.evaluate(() =>
-        [...document.querySelectorAll("table tr")]
-          .map((tr) => [...tr.querySelectorAll("td,th")].map((td) => td.innerText.trim()))
-          .filter((r) => r.length)
-      );
-      const failed = rows.filter((r) => r.some((c) => /failed/i.test(c)));
-      assert(failed.length === 0, `failed rows: ${JSON.stringify(failed.slice(0, 5))}`);
-      const webdriverRow = rows.find((r) => r.some((c) => /^WebDriver\b/i.test(c)));
-      assert(webdriverRow && webdriverRow.some((c) => /passed/i.test(c)), `webdriver row: ${JSON.stringify(webdriverRow)}`);
-      return { rows: rows.length, webdriverRow };
-    });
-  });
+  await runCheck("site:fingerprintjs.github.io/BotD", () =>
+    withRetry(() =>
+      withPage(LIVE, async ({ page }) => {
+        await page.goto("https://fingerprintjs.github.io/BotD/main/", { waitUntil: "load", timeout: 60000 });
+        await page.waitForFunction(() => /Detection result:/.test(document.body.innerText), null, { timeout: 20000 });
+        const text = await page.evaluate(() => document.body.innerText);
+        const result = text.split("Detection result:")[1]?.match(/\{[^}]*\}/)?.[0];
+        assert(result, "BotD result not found");
+        const parsed = JSON.parse(result);
+        assert(parsed.bot === false, `BotD result=${result.replace(/\s+/g, " ")}`);
+        return parsed;
+      })
+    )
+  );
 
-  await runCheck("site:deviceandbrowserinfo.com", async () => {
-    return await withPage({ headless: true, locale: "en-US", timezone: "Europe/Chisinau" }, async ({ page }) => {
-      await page.goto("https://deviceandbrowserinfo.com/are_you_a_bot", { waitUntil: "domcontentloaded", timeout: 60000 });
-      await page.waitForFunction(() => /"isBot"/.test(document.body.innerText), null, { timeout: 20000 });
-      await page.waitForTimeout(1500);
-      const data = await page.evaluate(() => {
-        const t = document.body.innerText;
-        const i = t.indexOf("{");
-        const j = t.lastIndexOf("}");
-        try {
-          return JSON.parse(t.slice(i, j + 1));
-        } catch {
-          return null;
-        }
-      });
-      assert(data && data.details, "could not parse detection JSON");
-      const unexpected = Object.entries(data.details)
-        .filter(([, v]) => v === true)
-        .map(([k]) => k);
-      assert(unexpected.length === 0, `unexpected signals: ${unexpected.join(", ")}`);
-      assert(data.isBot === false, `isBot=true signals=${unexpected.join(", ")}`);
-      return { isBot: data.isBot, details: data.details };
-    });
-  });
+  await runCheck("site:creepjs", () =>
+    withRetry(() =>
+      withPage(LIVE, async ({ page }) => {
+        await page.goto("https://abrahamjuliot.github.io/creepjs/", { waitUntil: "load", timeout: 60000 });
+        await page.waitForFunction(() => /\d+% stealth/.test(document.body.innerText), null, { timeout: 30000 });
+        const text = await page.evaluate(() => document.body.innerText);
+        const pct = (label) => Number(text.match(new RegExp(`(\\d+)% ${label}\\b`))?.[1]);
+        const scores = { likeHeadless: pct("like headless"), headless: pct("headless"), stealth: pct("stealth") };
+        assert(scores.headless === 0, `CreepJS headless=${scores.headless}%`);
+        assert(scores.stealth === 0, `CreepJS stealth=${scores.stealth}%`);
+        return scores;
+      })
+    )
+  );
 
   await runCheck(
     "site:demo.fingerprint.com",
-    async () => {
-      return await withPage({ headless: true, locale: "en-US", timezone: "Europe/Chisinau" }, async ({ page }) => {
+    () =>
+      withPage(LIVE, async ({ page }) => {
         let flightStatus = 0;
         page.on("response", (r) => {
           if (r.url().includes("/api/flights")) flightStatus = r.status();
@@ -431,70 +530,83 @@ async function runLiveChecks() {
         for (let i = 0; i < 10 && !flightStatus; i++) await page.waitForTimeout(1000);
         assert(flightStatus === 200, `flights API status=${flightStatus || "none"} (bot detection blocked)`);
         return { status: flightStatus };
-      });
-    },
+      }),
     { blocking: false }
   );
 
-  await runCheck("captcha:recaptcha_v3", async () => {
-    return await withPage({ headless: true, locale: "en-US", timezone: "Europe/Chisinau" }, async ({ page }) => {
-      await page.goto("https://recaptcha-demo.appspot.com/recaptcha-v3-request-scores.php", {
-        waitUntil: "domcontentloaded",
-        timeout: 60000,
-      });
-      let score = null;
-      for (let i = 0; i < 20; i++) {
-        await page.waitForTimeout(1000);
-        const text = await page.evaluate(() => document.body.innerText);
-        const m = text.match(/score[:\s]+([0-9.]+)/i) || text.match(/"score"\s*:\s*([0-9.]+)/) || text.match(/The score is\s*([0-9.]+)/i);
-        if (m) {
-          score = Number(m[1]);
-          break;
-        }
-      }
-      assert(score !== null, "reCAPTCHA v3 score not found");
-      assert(score >= 0.7, `reCAPTCHA v3 score=${score} < 0.7`);
-      return { score };
-    });
-  });
+  await runCheck(
+    "site:fingerprint-scan.com",
+    () =>
+      withRetry(() =>
+        withPage(LIVE, async ({ page }) => {
+          await page.goto("https://fingerprint-scan.com/", { waitUntil: "load", timeout: 60000 });
+          await page.waitForFunction(() => /Fingerprint collected successfully/.test(document.body.innerText), null, { timeout: 40000 });
+          await page.waitForTimeout(1500);
+          const text = await page.evaluate(() => document.body.innerText);
+          const score = Number(text.match(/Bot score\s+(\d+)\s*\/100/)?.[1]);
+          assert(Number.isFinite(score), "bot score not found");
+          assert(score < 50, `bot score=${score}/100`);
+          return { score };
+        })
+      ),
+    { blocking: false }
+  );
 
-  await runCheck("captcha:cloudflare_turnstile", async () => {
-    let lastErr;
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        return await withPage({ headless: true, locale: "en-US", timezone: "Europe/Chisinau", humanize: true }, async ({ page }) => {
-          await page.goto("https://peak.fo/demo/cloudflare-turnstile", { waitUntil: "domcontentloaded", timeout: 60000 });
-          await page.waitForTimeout(7000);
-          let box = null;
-          for (const frame of page.frames()) {
-            if (!frame.url().includes("challenges.cloudflare.com")) continue;
-            const fe = await frame.frameElement();
-            box = await fe.boundingBox();
-            if (box) break;
-          }
-          assert(box, "Turnstile iframe not found");
-          await page.mouse.move(box.x + 10, box.y + 32);
-          await page.mouse.down();
-          await page.waitForTimeout(140);
-          await page.mouse.up();
-          let token = "";
-          for (let i = 0; i < 15; i++) {
-            await page.waitForTimeout(1000);
-            token = await page.evaluate(() => {
-              const el = document.querySelector("[name=cf-turnstile-response]");
-              return el ? el.value : "";
-            });
-            if (token) break;
-          }
-          assert(token, "Turnstile token not received");
-          return { tokenPrefix: token.slice(0, 20) };
+  await runCheck("captcha:recaptcha_v3", () =>
+    withRetry(() =>
+      withPage(LIVE, async ({ page }) => {
+        await page.goto("https://recaptcha-demo.appspot.com/recaptcha-v3-request-scores.php", {
+          waitUntil: "domcontentloaded",
+          timeout: 60000,
         });
-      } catch (err) {
-        lastErr = err;
-      }
-    }
-    throw lastErr;
-  });
+        let score = null;
+        for (let i = 0; i < 20; i++) {
+          await page.waitForTimeout(1000);
+          const text = await page.evaluate(() => document.body.innerText);
+          const m = text.match(/score[:\s]+([0-9.]+)/i) || text.match(/"score"\s*:\s*([0-9.]+)/) || text.match(/The score is\s*([0-9.]+)/i);
+          if (m) {
+            score = Number(m[1]);
+            break;
+          }
+        }
+        assert(score !== null, "reCAPTCHA v3 score not found");
+        assert(score >= 0.7, `reCAPTCHA v3 score=${score} < 0.7`);
+        return { score };
+      })
+    )
+  );
+
+  await runCheck("captcha:cloudflare_turnstile", () =>
+    withRetry(() =>
+      withPage({ ...LIVE, humanize: true }, async ({ page }) => {
+        await page.goto("https://peak.fo/demo/cloudflare-turnstile", { waitUntil: "domcontentloaded", timeout: 60000 });
+        await page.waitForTimeout(7000);
+        let box = null;
+        for (const frame of page.frames()) {
+          if (!frame.url().includes("challenges.cloudflare.com")) continue;
+          const fe = await frame.frameElement();
+          box = await fe.boundingBox();
+          if (box) break;
+        }
+        assert(box, "Turnstile iframe not found");
+        await page.mouse.move(box.x + 10, box.y + 32);
+        await page.mouse.down();
+        await page.waitForTimeout(140);
+        await page.mouse.up();
+        let token = "";
+        for (let i = 0; i < 15; i++) {
+          await page.waitForTimeout(1000);
+          token = await page.evaluate(() => {
+            const el = document.querySelector("[name=cf-turnstile-response]");
+            return el ? el.value : "";
+          });
+          if (token) break;
+        }
+        assert(token, "Turnstile token not received");
+        return { tokenPrefix: token.slice(0, 20) };
+      })
+    )
+  );
 }
 
 async function main() {

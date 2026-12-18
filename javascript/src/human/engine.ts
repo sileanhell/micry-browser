@@ -28,6 +28,8 @@ const CLICK_STATES = ['visible', 'enabled', 'stable'];
 const HOVER_STATES = ['visible', 'stable'];
 const INPUT_STATES = ['visible', 'enabled', 'editable'];
 const FOCUS_STATES = ['visible', 'enabled'];
+// <input> types that are not typed into; press/type focus them without a click.
+const NON_TEXT_INPUT_TYPES = new Set(['button', 'checkbox', 'color', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit']);
 const RETRY_MS = [0, 20, 100, 100, 500];
 
 const sleepMs = (ms: number) => (ms > 0 ? sleep(ms) : Promise.resolve());
@@ -670,13 +672,20 @@ export class Human {
    * clickedIn is true when this call clicked and focus landed in the target.
    * With requireFocus=false (press / type) a click that does not move focus is
    * fine, as in Playwright: the keys go to whatever handles them (a <canvas>,
-   * document-level key handlers).
+   * document-level key handlers). There, targets that are not text fields
+   * (buttons, checkboxes, links, widgets) are focused without a click, as
+   * Playwright does: a click would activate them before the key arrives.
    */
   async focusElement(target: Target, opts: Opts, api: string, deadline: Deadline,
     requireFocus = true): Promise<[Resolved, boolean]> {
     const r = await this.waitFor(target, FOCUS_STATES, deadline, api, !!opts.force);
     let info = await this.worlds.call(r.frame, 'info', r.id);
     if (info.focused) return [r, false];
+    const textField = info.editable || info.tag === 'textarea' || (info.tag === 'input' && !NON_TEXT_INPUT_TYPES.has(info.type));
+    if (!requireFocus && !textField) {
+      await this.worlds.call(r.frame, 'focus', r.id);
+      return [r, false];
+    }
     // A person focuses a field by clicking it: scroll it into view with the
     // wheel and click. When it cannot be brought on screen at all the click
     // times out with "element is outside of the viewport" -- no silent

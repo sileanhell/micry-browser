@@ -27,14 +27,14 @@
     "test": "npm run build && npm run test:unit && npm run test:detection"
   },
   "dependencies": {
-    "playwright-core": ">=1.53.0"
+    "playwright-core": ">=1.60.0"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
     "typescript": "^5.7.0"
   },
   "engines": {
-    "node": ">=18.20"
+    "node": ">=20"
   },
   "license": "MIT",
   "repository": {
