@@ -20,6 +20,7 @@ import asyncio
 import contextvars
 import inspect
 import json
+import time
 from typing import Any, Awaitable, Dict, List, Optional, Tuple
 
 from playwright._impl._errors import Error
@@ -106,8 +107,17 @@ class BoundedCalls:
 _HELPERS_JS = r"""(() => {
 if (globalThis.__cloakH) return true;
 const I = globalThis.__micryInjected;
-const els = new Map(); let seq = 0;
-const put = (e) => { const id = ++seq; els.set(id, e); return id; };
+// One id per element. Detached elements are dropped once the registry grows: on a
+// long-lived document every action resolves its targets again.
+const els = new Map(); const ids = new WeakMap(); let seq = 0;
+const put = (e) => {
+  let id = ids.get(e);
+  if (id === undefined) {
+    if (els.size >= 512) for (const [k, v] of els) if (!v.isConnected) { els.delete(k); ids.delete(v); }
+    id = ++seq; ids.set(e, id); els.set(id, e);
+  }
+  return id;
+};
 const get = (id) => { const e = els.get(id); if (!e) throw new Error('cloak:stale-element'); return e; };
 const textValue = (t) => t.isContentEditable ? t.textContent : ('value' in t ? String(t.value) : null);
 // display:contents elements have no box: use the union of what they render.
@@ -400,6 +410,10 @@ return true;
 })()"""
 
 
+# How long one read of the window size (no_viewport) is reused, in seconds.
+_VIEWPORT_TTL = 0.25
+
+
 def _stale(exc: BaseException) -> bool:
     msg = str(exc)
     return any(s in msg for s in (
@@ -428,6 +442,7 @@ class Worlds:
         self._session: Any = None
         self._frames: Dict[Any, _FrameRec] = {}
         self._lock: Optional[asyncio.Lock] = None
+        self._window_viewport: Optional[Tuple[float, Dict[str, float]]] = None
         try:
             page.on("framenavigated", self._navigated)
             page.on("framedetached", self.invalidate)
@@ -650,8 +665,14 @@ class Worlds:
         size = getattr(self.page, "_viewport_size", None)
         if size and size.get("width"):
             return {"width": size["width"], "height": size["height"]}
+        # no_viewport (the default here): the window decides. Geometry asks for it
+        # several times per action step, so one read serves for _VIEWPORT_TTL seconds.
+        now = time.monotonic()
+        if self._window_viewport is not None and now - self._window_viewport[0] < _VIEWPORT_TTL:
+            return self._window_viewport[1]
         doc = await self.call(self.page.main_frame, "doc")
-        return {"width": doc["width"], "height": doc["height"]}
+        self._window_viewport = (now, {"width": doc["width"], "height": doc["height"]})
+        return self._window_viewport[1]
 
     async def frame_geometry(self, frame: Any) -> Tuple[float, float, Dict[str, float]]:
         """``(offset_x, offset_y, clip)``: the frame's origin in viewport

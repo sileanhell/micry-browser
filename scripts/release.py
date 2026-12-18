@@ -26,6 +26,7 @@ import argparse
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -137,15 +138,23 @@ def build_order(entry: dict) -> tuple[int, int]:
     return int(entry["kernel"]), int(entry["release"])
 
 
-def registry_has(url: str) -> bool:
+def registry_has(url: str, attempts: int = 3) -> bool:
     request = urllib.request.Request(url, headers={"User-Agent": "micrybrowser-release"})
-    try:
-        with urllib.request.urlopen(request, timeout=30):
-            return True
-    except urllib.error.HTTPError as exc:
-        if exc.code == 404:
-            return False
-        raise
+    for attempt in range(attempts):
+        try:
+            with urllib.request.urlopen(request, timeout=30):
+                return True
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return False
+            if exc.code < 500 or attempt == attempts - 1:
+                raise
+        except (urllib.error.URLError, TimeoutError):
+            # A registry hiccup must not block the release (and pause scheduled runs).
+            if attempt == attempts - 1:
+                raise
+        time.sleep(5 * (attempt + 1))
+    raise AssertionError("unreachable")
 
 
 def emit(outputs: dict[str, object]) -> None:

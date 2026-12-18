@@ -56,6 +56,14 @@ SUNBROWSER_DISABLED_FEATURES = ",".join(
     ]
 )
 
+
+def playwright_enabled_features() -> str:
+    """Playwright's --enable-features list. Chromium honours only the last
+    --enable-features, so it is repeated in our args: features a caller enables
+    are then merged into it instead of replacing it (see merge_args)."""
+    features = [] if os.environ.get("PLAYWRIGHT_LEGACY_SCREENSHOT") else ["CDPScreenshotNewSurface"]
+    return ",".join([*features, "SkipListAccountsWithoutGaiaCookies"])
+
 _PLATFORMS = {
     ("Windows", "amd64"): "windows-x64",
     ("Windows", "x86_64"): "windows-x64",

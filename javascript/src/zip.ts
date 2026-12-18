@@ -131,18 +131,16 @@ async function extractEntry(filePath: string, entry: ZipEntry, destDir: string):
     if (entry.compressedSize === 0) {
       await fsp.writeFile(dest, Buffer.alloc(0));
     } else {
+      if (entry.method !== 0 && entry.method !== 8) {
+        throw new Error(`Unsupported zip compression method ${entry.method} for ${entry.name}`);
+      }
       const readStream = fs.createReadStream(filePath, {
         start: dataStart,
         end: dataStart + entry.compressedSize - 1,
       });
       const writeStream = fs.createWriteStream(dest);
-      if (entry.method === 0) {
-        await pipeline(readStream, writeStream);
-      } else if (entry.method === 8) {
-        await pipeline(readStream, zlib.createInflateRaw(), writeStream);
-      } else {
-        throw new Error(`Unsupported zip compression method ${entry.method} for ${entry.name}`);
-      }
+      if (entry.method === 0) await pipeline(readStream, writeStream);
+      else await pipeline(readStream, zlib.createInflateRaw(), writeStream);
     }
 
     if (process.platform !== "win32") {
@@ -162,10 +160,22 @@ export async function extractZip(zipPath: string, destDir: string): Promise<void
   const entries = readCentralDirectory(zipPath);
   const files = entries.filter((entry) => !entry.isSymlink);
   let next = 0;
+  let failed = false;
+  // After the first error the other workers stop taking entries: the caller
+  // removes the directory as soon as this rejects.
   const worker = async (): Promise<void> => {
-    while (next < files.length) await extractEntry(zipPath, files[next++], destDir);
+    while (!failed && next < files.length) {
+      try {
+        await extractEntry(zipPath, files[next++], destDir);
+      } catch (err) {
+        failed = true;
+        throw err;
+      }
+    }
   };
-  await Promise.all(Array.from({ length: EXTRACT_CONCURRENCY }, worker));
+  const results = await Promise.allSettled(Array.from({ length: EXTRACT_CONCURRENCY }, worker));
+  const rejected = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
+  if (rejected) throw rejected.reason;
   // Symlinks last: the Windows copy fallback needs their targets on disk.
   for (const entry of entries) {
     if (entry.isSymlink) await extractEntry(zipPath, entry, destDir);

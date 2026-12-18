@@ -10,8 +10,17 @@ export const HELPERS = '__cloakH';
 export const HELPERS_JS = String.raw`(() => {
 if (globalThis.__cloakH) return true;
 const I = globalThis.__micryInjected;
-const els = new Map(); let seq = 0;
-const put = (e) => { const id = ++seq; els.set(id, e); return id; };
+// One id per element. Detached elements are dropped once the registry grows: on a
+// long-lived document every action resolves its targets again.
+const els = new Map(); const ids = new WeakMap(); let seq = 0;
+const put = (e) => {
+  let id = ids.get(e);
+  if (id === undefined) {
+    if (els.size >= 512) for (const [k, v] of els) if (!v.isConnected) { els.delete(k); ids.delete(v); }
+    id = ++seq; ids.set(e, id); els.set(id, e);
+  }
+  return id;
+};
 const get = (id) => { const e = els.get(id); if (!e) throw new Error('cloak:stale-element'); return e; };
 const textValue = (t) => t.isContentEditable ? t.textContent : ('value' in t ? String(t.value) : null);
 // display:contents elements have no box: use the union of what they render.

@@ -408,8 +408,7 @@ export function patchContext(context: BrowserContext, cfg: HumanConfig): void {
   const ctx: any = context;
   if (ctx._humanPatched) return;
   ctx._humanPatched = true;
-  const cursor = new CursorState();
-  for (const page of context.pages()) patchPage(page, cfg, cursor);
+  for (const page of context.pages()) patchPage(page, cfg, new CursorState());
   context.on('page', (page: Page) => { if (!(page as any)._original) patchPage(page, cfg, new CursorState()); });
   const origNewPage = context.newPage.bind(context);
   ctx.newPage = async (...a: any[]) => {

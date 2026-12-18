@@ -1082,11 +1082,21 @@ class Human:
         cfg = self.call_cfg(opts.get("human_config"))
         deadline = self.deadline(target, opts)
         force = bool(opts.get("force"))
+        # <option>s of a dropdown have no box to find them by: pick them by their
+        # value attribute (else label), read through Playwright, not page script.
+        boxed: List[Any] = []
+        wanted = list(options)
+        for h in element_handles:
+            if await bounded(h.bounding_box()):
+                boxed.append(h)
+                continue
+            value = await h.get_attribute("value")
+            wanted.append({"value": value} if value is not None else {"label": ((await h.text_content()) or "").strip()})
 
         async def plan() -> Tuple[Resolved, dict]:
             r = await self._attempt_states(target, ["visible", "enabled"], force)
-            ids = [(await self._resolve_handle(h)).id for h in element_handles]
-            res = await self.worlds.call(r.frame, "selectPlan", r.id, options, ids)
+            ids = [(await self._resolve_handle(h)).id for h in boxed]
+            res = await self.worlds.call(r.frame, "selectPlan", r.id, wanted, ids)
             if "error" in res:
                 raise Error(res["error"])
             if "retry" in res:
@@ -1246,8 +1256,15 @@ class Human:
 
     async def focus(self, target: Target, opts: dict, api: str = "focus", move: bool = False) -> None:
         deadline = self.deadline(target, opts)
+        # The pointer goes to the element first when it can be pointed at; focus
+        # itself needs no visibility, as in Playwright (skip links, 0x0 inputs).
         if move:
-            await self.hover(target, {"timeout": opts.get("timeout"), "human_config": opts.get("human_config")}, api=api)
+            try:
+                await self._attempt_states(target, ["visible"], False)
+            except _Retry:
+                pass
+            else:
+                await self.hover(target, {"_deadline": deadline, "human_config": opts.get("human_config")}, api=api)
         r = await self.retry(api, target, deadline, lambda: self.resolve(target))
         await self.worlds.call(r.frame, "focus", r.id)
 

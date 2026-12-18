@@ -39,7 +39,7 @@ jobs:
       publish_npm: ${{ steps.plan.outputs.publish_npm }}
       publish_pypi: ${{ steps.plan.outputs.publish_pypi }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Pause scheduled runs while a release is blocked
         id: blocked
         if: github.event_name == 'schedule'
@@ -51,7 +51,7 @@ jobs:
             echo "::notice::Release is blocked by an open '$BLOCKED_LABEL' issue; push a fix to main or run the workflow manually."
             echo "blocked=true" >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         if: steps.blocked.outputs.blocked != 'true'
         with:
           python-version: "3.12"
@@ -62,7 +62,7 @@ jobs:
         id: plan
         if: steps.blocked.outputs.blocked != 'true'
         run: python scripts/release.py plan --candidate candidate.json --output test-manifest.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: steps.plan.outputs.release == 'true'
         with:
           name: test-manifest
@@ -87,18 +87,18 @@ jobs:
       # One SunBrowser download for both suites (the default is .sunbrowser next to each test script).
       MICRYBROWSER_CACHE_DIR: ${{ github.workspace }}/.sunbrowser
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: test-manifest
           path: .
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .sunbrowser
           key: micrybrowser-${{ runner.os }}-${{ matrix.platform }}-${{ hashFiles('test-manifest.json') }}
@@ -107,7 +107,7 @@ jobs:
       - name: Install wrappers
         shell: bash
         run: |
-          (cd javascript && npm install --no-audit --no-fund && npm run build)
+          (cd javascript && npm ci --no-audit --no-fund && npm run build)
           python -m pip install -e ./python pytest
       - name: Install Linux browser dependencies
         if: runner.os == 'Linux'
@@ -134,7 +134,7 @@ jobs:
             --output "results/$MICRYBROWSER_PLATFORM.json" || combined=$?
           echo "exit codes: js=$js python=$py combined=$combined"
           [ "$js$py$combined" = "000" ]
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: result-${{ matrix.platform }}
@@ -152,16 +152,18 @@ jobs:
     env:
       VERSION: ${{ needs.plan.outputs.version }}
       CHANGED: ${{ needs.plan.outputs.changed }}
+      PUBLISH_NPM: ${{ needs.plan.outputs.publish_npm }}
+      PUBLISH_PYPI: ${{ needs.plan.outputs.publish_pypi }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: test-manifest
           path: ${{ runner.temp }}/release
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: result-*
           path: ${{ runner.temp }}/release/results
@@ -181,50 +183,69 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+            # Commit only on top of the commit that was tested. If main moved meanwhile,
+            # the run queued for the new commit tests and releases it.
+            main=$(git ls-remote origin refs/heads/main | cut -f1)
+            if [ "$main" != "$GITHUB_SHA" ]; then
+              echo "::notice::main moved to $main while this run tested $GITHUB_SHA; the run for the new commit releases."
+              exit 0
+            fi
             git commit -am "release: v$VERSION (SunBrowser update: $CHANGED)"
             git push origin HEAD:main
           fi
           tag="v$VERSION"
-          if ! git ls-remote --exit-code --tags origin "refs/tags/$tag" > /dev/null; then
+          if git fetch --quiet --no-tags origin "refs/tags/$tag:refs/tags/$tag" 2>/dev/null; then
+            tagged=$(git rev-parse "$tag^{commit}")
+            if [ "$tagged" != "$(git rev-parse HEAD)" ]; then
+              if [ "$PUBLISH_NPM" = true ] && [ "$PUBLISH_PYPI" = true ]; then
+                # Nothing was published from the tag (an earlier run failed after tagging):
+                # move it to what this run tested.
+                git tag -f "$tag"
+                git push -f origin "refs/tags/$tag"
+              else
+                echo "::notice::$tag is published from $tagged; the remaining registry gets the same commit."
+              fi
+            fi
+          else
             git tag "$tag"
-            git push origin "$tag"
+            git push origin "refs/tags/$tag"
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
   npm:
     needs: [plan, commit]
-    if: needs.plan.outputs.publish_npm == 'true'
+    if: needs.plan.outputs.publish_npm == 'true' && needs.commit.outputs.tag != ''
     runs-on: ubuntu-latest
     permissions:
       contents: read
       id-token: write # npm Trusted Publishing (OIDC): no NPM_TOKEN secret
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.commit.outputs.tag }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
       - name: Build and publish npm package
         working-directory: javascript
         run: |
-          npm install -g npm@latest # trusted publishing needs npm >= 11.5.1
-          npm install --no-audit --no-fund
+          npm install -g npm@11.21.3 # trusted publishing needs npm >= 11.5.1
+          npm ci --no-audit --no-fund
           npm publish --access public
 
   pypi:
     needs: [plan, commit]
-    if: needs.plan.outputs.publish_pypi == 'true'
+    if: needs.plan.outputs.publish_pypi == 'true' && needs.commit.outputs.tag != ''
     runs-on: ubuntu-latest
     permissions:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.commit.outputs.tag }}
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - name: Build Python distributions
@@ -232,13 +253,14 @@ jobs:
           python -m pip install build
           python -m build python
       - name: Publish to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: python/dist/
 
   report:
     needs: [plan, test, commit, npm, pypi]
-    if: always() && (needs.plan.result == 'failure' || needs.plan.outputs.release == 'true')
+    # Not when the plan step was skipped (scheduled run paused by an open issue).
+    if: always() && (needs.plan.result == 'failure' || needs.plan.outputs.release != '')
     runs-on: ubuntu-latest
     permissions:
       issues: write
@@ -248,6 +270,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           FAILED: ${{ contains(needs.*.result, 'failure') }}
+          CANCELLED: ${{ contains(needs.*.result, 'cancelled') }}
+          RELEASE: ${{ needs.plan.outputs.release }}
+          TAG: ${{ needs.commit.outputs.tag }}
           JOBS: plan=${{ needs.plan.result }}, test=${{ needs.test.result }}, commit=${{ needs.commit.result }}, npm=${{ needs.npm.result }}, pypi=${{ needs.pypi.result }}
           VERSION: ${{ needs.plan.outputs.version }}
           CHANGED: ${{ needs.plan.outputs.changed }}
@@ -262,13 +287,17 @@ jobs:
           - New SunBrowser builds: ${CHANGED:-none}
           - Jobs: $JOBS
 
-          Scheduled runs are paused while this issue is open. Push a fix to main (or run the workflow manually); a successful run publishes the release and closes this issue."
+          Scheduled runs are paused while this issue is open. Push a fix to main (or run the workflow manually); a successful run closes this issue."
             if [ -n "$issue" ]; then
               gh issue comment "$issue" --body "$body"
             else
               gh label create "$BLOCKED_LABEL" --color B60205 --description "Automatic release is paused" --force
               gh issue create --title "Automatic release blocked" --label "$BLOCKED_LABEL" --body "$body"
             fi
-          elif [ -n "$issue" ]; then
-            gh issue close "$issue" --comment "Released v$VERSION: $RUN_URL"
+          elif [ "$CANCELLED" = "true" ] || [ -z "$issue" ]; then
+            exit 0 # a cancelled run decides nothing
+          elif [ "$RELEASE" != "true" ]; then
+            gh issue close "$issue" --comment "Nothing left to release: $RUN_URL"
+          elif [ -n "$TAG" ]; then
+            gh issue close "$issue" --comment "Released $TAG: $RUN_URL"
           fi

@@ -96,6 +96,9 @@ const STALE_MARKERS = [
 ];
 const isStale = (e: unknown) => STALE_MARKERS.some((s) => String((e as any)?.message ?? e).includes(s));
 
+/** How long one read of the window size (viewport: null) is reused. */
+const VIEWPORT_TTL_MS = 250;
+
 /** `verify`: the frame navigated since the world was made; check it before use. */
 interface FrameRec { session: CDPSession; cdpId: string; ctx: number | null; verify?: boolean; }
 
@@ -151,6 +154,7 @@ export class Worlds {
   private frames = new Map<Frame, FrameRec>();
   private locating = new Map<Frame, Promise<FrameRec>>();
   private lock: Promise<unknown> = Promise.resolve();
+  private windowViewport: { at: number; size: { width: number; height: number } } | null = null;
 
   constructor(page: Page) {
     this.page = page;
@@ -394,8 +398,13 @@ export class Worlds {
   async viewport(): Promise<{ width: number; height: number }> {
     const size = this.page.viewportSize();
     if (size && size.width) return { width: size.width, height: size.height };
+    // viewport: null (the default here): the window decides. Geometry asks for it
+    // several times per action step, so one read serves for VIEWPORT_TTL_MS.
+    const now = performance.now();
+    if (this.windowViewport && now - this.windowViewport.at < VIEWPORT_TTL_MS) return this.windowViewport.size;
     const doc = await this.call(this.page.mainFrame(), 'doc');
-    return { width: doc.width, height: doc.height };
+    this.windowViewport = { at: now, size: { width: doc.width, height: doc.height } };
+    return this.windowViewport.size;
   }
 
   /** `[offsetX, offsetY, clip]`: the frame's origin in viewport coordinates

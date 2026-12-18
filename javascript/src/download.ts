@@ -117,6 +117,8 @@ const DOWNLOAD_ATTEMPTS = 3;
 const LOCK_STALE_MS = 60_000;
 const LOCK_HEARTBEAT_MS = 15_000;
 const LOCK_POLL_MS = 1_000;
+// Windows: give up after this many polls that cannot create the lock (EPERM).
+const LOCK_MAX_DENIED = 30;
 const UNUSED_BUILD_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const LEFTOVER_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -237,9 +239,11 @@ async function acquireInstallLock(
   isDone: () => Promise<boolean>
 ): Promise<(() => Promise<void>) | null> {
   await fsp.mkdir(path.dirname(lockPath), { recursive: true });
+  const token = `${process.pid}@${os.hostname()}`;
+  let denied = 0;
   for (;;) {
     try {
-      await fsp.writeFile(lockPath, `${process.pid}@${os.hostname()}`, { flag: "wx" });
+      await fsp.writeFile(lockPath, token, { flag: "wx" });
       const heartbeat = setInterval(() => {
         const now = new Date();
         fs.utimes(lockPath, now, now, () => {});
@@ -247,19 +251,33 @@ async function acquireInstallLock(
       heartbeat.unref();
       return async () => {
         clearInterval(heartbeat);
-        await fsp.rm(lockPath, { force: true });
+        // A waiter may have taken the lock over (stalled heartbeat): leave theirs.
+        if ((await fsp.readFile(lockPath, "utf-8").catch(() => null)) === token) await fsp.rm(lockPath, { force: true });
       };
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
-      // Windows reports EPERM while a released lock file is still being deleted.
-      if (code !== "EEXIST" && !(process.platform === "win32" && code === "EPERM")) throw err;
+      // Windows reports EPERM while a released lock file is still being deleted;
+      // a directory without write access reports it for good.
+      if (code === "EPERM" && process.platform === "win32" && ++denied < LOCK_MAX_DENIED) {
+        await sleep(LOCK_POLL_MS);
+        continue;
+      }
+      if (code !== "EEXIST") throw err;
     }
+    denied = 0;
     if (await isDone()) return null;
     const lock = await Promise.all([fsp.stat(lockPath), fsp.readFile(lockPath, "utf-8")]).catch(() => null);
     if (lock && (Date.now() - lock[0].mtimeMs > LOCK_STALE_MS || !lockOwnerAlive(lock[1]))) {
-      // Move the abandoned lock aside first so only one waiter takes it over.
+      // Move the abandoned lock aside first so only one waiter takes it over. If
+      // another waiter replaced it meanwhile, the moved file is their live lock: put it back.
       const stale = `${lockPath}.${process.pid}.stale`;
-      if (await fsp.rename(lockPath, stale).then(() => true, () => false)) await fsp.rm(stale, { force: true });
+      if (await fsp.rename(lockPath, stale).then(() => true, () => false)) {
+        const moved = await Promise.all([fsp.stat(stale), fsp.readFile(stale, "utf-8")]).catch(() => null);
+        if (moved && (moved[1] !== lock[1] || moved[0].mtimeMs !== lock[0].mtimeMs)) {
+          await fsp.link(stale, lockPath).catch(() => {});
+        }
+        await fsp.rm(stale, { force: true });
+      }
       continue;
     }
     await sleep(LOCK_POLL_MS);

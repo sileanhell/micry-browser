@@ -119,6 +119,8 @@ _DOWNLOAD_ATTEMPTS = 3
 _LOCK_STALE = 60.0
 _LOCK_HEARTBEAT = 15.0
 _LOCK_POLL = 1.0
+# Windows: give up after this many polls that cannot create the lock (PermissionError).
+_LOCK_MAX_DENIED = 30
 _UNUSED_BUILD_TTL = 30 * 24 * 3600
 _LEFTOVER_TTL = 24 * 3600
 
@@ -300,18 +302,24 @@ def _acquire_install_lock(lock_path: Path, is_done: Callable[[], bool]) -> Calla
     kill), or after _LOCK_STALE seconds without a heartbeat.
     Returns None without locking when ``is_done`` reports another process finished."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
+    token = f"{os.getpid()}@{socket.gethostname()}"
+    denied = 0
     while True:
         try:
             fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
         except FileExistsError:
             pass
         except PermissionError:
-            # Windows reports this while a released lock file is still being deleted.
-            if os.name != "nt":
+            # Windows reports this while a released lock file is still being deleted;
+            # a directory without write access reports it for good.
+            denied += 1
+            if os.name != "nt" or denied >= _LOCK_MAX_DENIED:
                 raise
+            time.sleep(_LOCK_POLL)
+            continue
         else:
             with os.fdopen(fd, "w") as f:
-                f.write(f"{os.getpid()}@{socket.gethostname()}")
+                f.write(token)
             stop = threading.Event()
 
             def heartbeat() -> None:
@@ -325,27 +333,37 @@ def _acquire_install_lock(lock_path: Path, is_done: Callable[[], bool]) -> Calla
 
             def release() -> None:
                 stop.set()
+                # A waiter may have taken the lock over (stalled heartbeat): leave theirs.
                 try:
-                    lock_path.unlink()
-                except FileNotFoundError:
+                    if lock_path.read_text(encoding="utf-8") == token:
+                        lock_path.unlink()
+                except OSError:
                     pass
 
             return release
+        denied = 0
         if is_done():
             return None
         try:
-            abandoned = time.time() - lock_path.stat().st_mtime > _LOCK_STALE or not _lock_owner_alive(
-                lock_path.read_text(encoding="utf-8")
-            )
+            seen = lock_path.stat().st_mtime, lock_path.read_text(encoding="utf-8")
         except FileNotFoundError:
             continue  # released meanwhile
         except OSError:
-            abandoned = False
-        if abandoned:
-            # Move the abandoned lock aside first so only one waiter takes it over.
+            seen = None
+        if seen and (time.time() - seen[0] > _LOCK_STALE or not _lock_owner_alive(seen[1])):
+            # Move the abandoned lock aside first so only one waiter takes it over. If
+            # another waiter replaced it meanwhile, the moved file is their live lock: put it back.
             stale = lock_path.with_name(f"{lock_path.name}.{os.getpid()}.stale")
             try:
                 os.rename(lock_path, stale)
+            except OSError:
+                continue
+            try:
+                if (stale.stat().st_mtime, stale.read_text(encoding="utf-8")) != seen:
+                    os.link(stale, lock_path)
+            except OSError:
+                pass
+            try:
                 stale.unlink()
             except OSError:
                 pass

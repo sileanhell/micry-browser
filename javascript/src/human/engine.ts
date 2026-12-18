@@ -895,11 +895,23 @@ export class Human {
     const cfg = this.callCfg(opts.human_config);
     const deadline = this.deadline(target, opts);
     const force = !!opts.force;
+    // <option>s of a dropdown have no box to find them by: pick them by their
+    // value attribute (else label), read through Playwright, not page script.
+    const boxed: ElementHandle[] = [];
+    const wanted = [...options];
+    for (const h of handles) {
+      if (await bounded(h.boundingBox())) {
+        boxed.push(h);
+        continue;
+      }
+      const value = await h.getAttribute('value');
+      wanted.push(value !== null ? { value } : { label: ((await h.textContent()) ?? '').trim() });
+    }
     const [r, p] = await this.retry(api, target, deadline, async (): Promise<[Resolved, any]> => {
       const rr = await this.attemptStates(target, ['visible', 'enabled'], force);
       const ids: number[] = [];
-      for (const h of handles) ids.push((await this.resolveHandle(h)).id);
-      const res = await this.worlds.call(rr.frame, 'selectPlan', rr.id, options, ids);
+      for (const h of boxed) ids.push((await this.resolveHandle(h)).id);
+      const res = await this.worlds.call(rr.frame, 'selectPlan', rr.id, wanted, ids);
       if (res.error) throw err(res.error);
       if (res.retry) throw new Retry(res.retry);
       return [rr, res];
@@ -1063,7 +1075,15 @@ export class Human {
 
   async focus(target: Target, opts: Opts, api = 'focus', move = false): Promise<void> {
     const deadline = this.deadline(target, opts);
-    if (move) await this.hover(target, { timeout: opts.timeout, human_config: opts.human_config }, api);
+    // The pointer goes to the element first when it can be pointed at; focus
+    // itself needs no visibility, as in Playwright (skip links, 0x0 inputs).
+    if (move) {
+      const visible = await this.attemptStates(target, ['visible'], false).then(() => true, (e) => {
+        if (e instanceof Retry) return false;
+        throw e;
+      });
+      if (visible) await this.hover(target, { _deadline: deadline, human_config: opts.human_config }, api);
+    }
     const r = await this.retry(api, target, deadline, () => this.resolve(target));
     await this.worlds.call(r.frame, 'focus', r.id);
   }

@@ -349,3 +349,19 @@ test("profiles report a real platform GPU through WebGLFP unless webgl is native
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("Typist presses key names and inserts characters without a US-layout key", async () => {
+  const { Typist } = await import("../dist/human/keyboard.js");
+  const calls = [];
+  const keys = {
+    down: async (k) => calls.push(`down:${k}`),
+    up: async (k) => calls.push(`up:${k}`),
+    insertText: async (t) => calls.push(`text:${t}`),
+    cdp: async (p) => calls.push(`cdp:${p.type}:${p.key}`),
+  };
+  const typist = new Typist(keys, resolveConfig("default"), 0);
+  for (const ch of ["a", "Backspace", "\t", "é", "😀", "\n"]) await typist.key(ch);
+  await typist.finish();
+  const typed = calls.filter((c) => !c.startsWith("up:"));
+  assert.deepEqual(typed, ["down:a", "down:Backspace", "text:\t", "text:é", "text:😀", "down:\n"]);
+});

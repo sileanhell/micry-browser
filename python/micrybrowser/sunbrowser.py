@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from ._webgl_presets import WEBGL_PRESETS
-from .config import SUNBROWSER_DISABLED_FEATURES
+from .config import SUNBROWSER_DISABLED_FEATURES, playwright_enabled_features
 from .proxy import is_socks_proxy, normalize_proxy
 
 _CUSTOM_ALPHABET = "hTy1bfRJz4nLPcBCO7WtmNIaGvVeul5Zo8kq32UxrYw_-0gsjp96SDFXQiEMKdHA"
@@ -152,21 +152,39 @@ def _profile_path(user_data_dir: str | os.PathLike[str]) -> Path:
     return Path(user_data_dir) / _PROFILE_FILE
 
 
+# The profile file is shared with the JavaScript package: it is written with the
+# JavaScript (camelCase) keys; files written by older Python releases use these
+# snake_case names and are read as well.
+_STORED_KEYS = {
+    "user_id": "userId",
+    "hardware_concurrency": "hardwareConcurrency",
+    "device_memory": "deviceMemory",
+    "canvas_mark": "canvasMark",
+    "webgl_mark": "webglMark",
+    "audio_fp": "audioFp",
+    "client_rect_fp": "clientRectFp",
+}
+_STORED_KEYS_PY = {camel: snake for snake, camel in _STORED_KEYS.items()}
+
+
 def _read_stored(user_data_dir: str | os.PathLike[str] | None) -> dict[str, Any]:
     if not user_data_dir:
         return {}
     try:
         data = json.loads(_profile_path(user_data_dir).read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
+    if not isinstance(data, dict):
+        return {}
+    return {_STORED_KEYS_PY.get(key, key): value for key, value in data.items()}
 
 
 def _write_stored(user_data_dir: str | os.PathLike[str], fingerprint: dict[str, Any]) -> None:
     try:
         path = _profile_path(user_data_dir)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(fingerprint, indent=2) + "\n", encoding="utf-8")
+        stored = {_STORED_KEYS.get(key, key): value for key, value in fingerprint.items()}
+        path.write_text(json.dumps(stored, indent=2) + "\n", encoding="utf-8")
     except OSError:
         pass
 
@@ -382,6 +400,7 @@ def create_sunbrowser_plan(
         "--protected-disable-safe-open",
         f"--protected-starttime={now}",
         f"--disable-features={SUNBROWSER_DISABLED_FEATURES}",
+        f"--enable-features={playwright_enabled_features()}",
     ]
     config_dir = tempfile.mkdtemp(prefix="micrybrowser-")
     cleanup = lambda: shutil.rmtree(config_dir, ignore_errors=True)  # noqa: E731

@@ -185,9 +185,10 @@ export class Typist {
     else if (this.delay !== undefined && this.delay !== null) at = this.lastPress + this.delay;
     else at = this.lastPress + keyGap(cfg, this.prev, ch);
     const shifted = isUpper(ch) || SHIFT_SYMBOLS.has(ch);
-    // Without a key on Playwright's US layout (non-ASCII, control characters
-    // other than Enter's "\n" / "\r"): insertText.
-    const textOnly = !((ch.length === 1 && ch >= ' ' && ch <= '~') || ch === '\n' || ch === '\r');
+    // One character without a key on Playwright's US layout (non-ASCII, control
+    // characters other than Enter's "\n" / "\r"): insertText. Key names
+    // ("Backspace" of a typo fix) are pressed.
+    const textOnly = [...ch].length === 1 && !((ch >= ' ' && ch <= '~') || ch === '\n' || ch === '\r');
     // A key cannot go down twice: let the earlier press of the same physical
     // key ("x" before "X", "1" before "!") come up first.
     const key = physicalKey(ch);

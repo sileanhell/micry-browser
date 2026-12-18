@@ -54,6 +54,13 @@ export const SUNBROWSER_DISABLED_FEATURES = [
   "msEdgeUpdateLaunchServicesPreferredVersion",
 ].join(",");
 
+// Playwright's --enable-features list. Chromium honours only the last
+// --enable-features, so it is repeated in our args: features a caller enables
+// are then merged into it instead of replacing it (see mergeArgs).
+export function playwrightEnabledFeatures(): string {
+  return [...(process.env.PLAYWRIGHT_LEGACY_SCREENSHOT ? [] : ["CDPScreenshotNewSurface"]), "SkipListAccountsWithoutGaiaCookies"].join(",");
+}
+
 export type PlatformKey = "windows-x64" | "windows-x86" | "linux-x64";
 
 const PLATFORM_MAP: Record<string, PlatformKey> = {

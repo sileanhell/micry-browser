@@ -13,6 +13,8 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
@@ -29,14 +31,22 @@ PLATFORMS = {
 }
 
 
-def fetch_system(system: str) -> list[dict]:
+def fetch_system(system: str, attempts: int = 3) -> list[dict]:
     query = urllib.parse.urlencode({"version": API_VERSION, "system": system})
     req = urllib.request.Request(
         f"{API_URL}?{query}",
         headers={"User-Agent": "micrybrowser-discover/1.0", "Accept": "application/json"},
     )
-    with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
-        payload = json.load(resp)
+    for attempt in range(attempts):
+        try:
+            with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+                payload = json.load(resp)
+            break
+        except (urllib.error.URLError, TimeoutError, ValueError):
+            # A transient API failure must not block the release (and pause scheduled runs).
+            if attempt == attempts - 1:
+                raise
+            time.sleep(5 * (attempt + 1))
     if payload.get("code") != 0:
         raise RuntimeError(f"AdsPower API error for {system}: {payload}")
     return list((payload.get("data") or {}).get("kernel") or [])

@@ -12,7 +12,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { SUNBROWSER_DISABLED_FEATURES, type PlatformKey } from "./config.js";
+import { SUNBROWSER_DISABLED_FEATURES, playwrightEnabledFeatures, type PlatformKey } from "./config.js";
 import type { ClientHints, LaunchOptions, SunBrowserFingerprint, WebGLGpu } from "./types.js";
 import webglPresets from "./webgl-presets.json" with { type: "json" };
 import { isSocksProxy, normalizeProxy } from "./proxy.js";
@@ -209,14 +209,28 @@ function storedProfilePath(userDataDir: string): string {
   return path.join(userDataDir, PROFILE_FILE);
 }
 
+// The profile file is shared with the Python package. Files written by older
+// Python releases use snake_case keys; they are read as well.
+const PYTHON_STORED_KEYS: Record<string, string> = {
+  user_id: "userId",
+  hardware_concurrency: "hardwareConcurrency",
+  device_memory: "deviceMemory",
+  canvas_mark: "canvasMark",
+  webgl_mark: "webglMark",
+  audio_fp: "audioFp",
+  client_rect_fp: "clientRectFp",
+};
+
 function readStoredFingerprint(userDataDir?: string): Partial<SunBrowserFingerprint> {
   if (!userDataDir) return {};
+  let raw: unknown;
   try {
-    const raw = JSON.parse(fs.readFileSync(storedProfilePath(userDataDir), "utf-8")) as Partial<SunBrowserFingerprint>;
-    return raw && typeof raw === "object" ? raw : {};
+    raw = JSON.parse(fs.readFileSync(storedProfilePath(userDataDir), "utf-8"));
   } catch {
     return {};
   }
+  if (!raw || typeof raw !== "object") return {};
+  return Object.fromEntries(Object.entries(raw).map(([key, value]) => [PYTHON_STORED_KEYS[key] ?? key, value]));
 }
 
 function writeStoredFingerprint(userDataDir: string, fp: Partial<SunBrowserFingerprint>): void {
@@ -402,6 +416,7 @@ export async function createSunBrowserPlan(input: PlanInput): Promise<SunBrowser
     "--protected-disable-safe-open",
     `--protected-starttime=${now}`,
     `--disable-features=${SUNBROWSER_DISABLED_FEATURES}`,
+    `--enable-features=${playwrightEnabledFeatures()}`,
   ];
 
   let cleanup = async (): Promise<void> => {};

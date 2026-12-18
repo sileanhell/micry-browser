@@ -440,9 +440,8 @@ def patch_context(context: Any, cfg: HumanConfig) -> None:
     # Install class patches before any page exists: wrappers that capture
     # bound methods at page creation (license guard) must see the humanized ones.
     _install("sync")
-    cursor = CursorState()
     for page in context.pages:
-        patch_page(page, cfg, cursor)
+        patch_page(page, cfg, CursorState())
     context.on("page", lambda p: None if hasattr(p, "_original") else patch_page(p, cfg, CursorState()))
     orig_new_page = context.new_page
 
@@ -478,9 +477,8 @@ def patch_browser(browser: Any, cfg: HumanConfig) -> None:
 
 def patch_context_async(context: Any, cfg: HumanConfig) -> None:
     _install("async")
-    cursor = CursorState()
     for page in context.pages:
-        patch_page_async(page, cfg, cursor)
+        patch_page_async(page, cfg, CursorState())
     context.on("page", lambda p: None if hasattr(p, "_original") else patch_page_async(p, cfg, CursorState()))
     orig_new_page = context.new_page
 
