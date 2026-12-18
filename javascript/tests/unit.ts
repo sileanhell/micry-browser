@@ -26,8 +26,9 @@ import { extractZip } from "../src/zip.js";
 import { resolveConfig } from "../src/human/config.js";
 import { Typist } from "../src/human/keyboard.js";
 
+/** Long-name real path: Windows runners report os.tmpdir() as an 8.3 short path (RUNNER~1). */
 function tempDir(prefix: string): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  return fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 }
 
 test("custom base64 round-trips JSON and uses SunBrowser alphabet", () => {
